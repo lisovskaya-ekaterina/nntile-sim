@@ -19,6 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 from nntile_sim.parser import parse_tasks
 from nntile_sim.core.engine import Config, Simulator, SimulationError
+from nntile_sim.core.validation import require_valid
+from nntile_sim.core.scheduling.bounds import lower_bound_us
 from nntile_sim.core.global_planner import schedule as global_schedule
 
 MIB = 1024 ** 2
@@ -27,7 +29,8 @@ FIELDS = (
     'trace', 'tasks', 'capacity_mib', 'policy', 'chunk_mib', 'status',
     'makespan_us', 'speedup_vs_lru', 'compute_idle_us', 'compute_utilization_pct',
     'h2d_busy_us', 'h2d_utilization_pct', 'd2h_busy_us', 'd2h_utilization_pct',
-    'h2d_bytes', 'd2h_bytes', 'peak_bytes', 'completed_jobs', 'error',
+    'h2d_bytes', 'd2h_bytes', 'peak_bytes', 'completed_jobs', 'error', 'h2d_gbps', 'd2h_gbps', 'compute_order',
+    'validation', 'lower_bound_us',
 )
 EVENT_FIELDS = (
     'trace', 'capacity_mib', 'policy', 'lane', 'action', 'handle', 'job_id',
@@ -69,6 +72,7 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
         for policy in POLICIES:
             row = dict.fromkeys(FIELDS, '')
             row.update(trace=trace_name, tasks=len(tasks), capacity_mib=capacity_mib,
+                       h2d_gbps=h2d_gbps, d2h_gbps=d2h_gbps, compute_order=compute_order,
                        policy=policy, chunk_mib=chunk_mib if policy == 'global-planner' else '')
             if capacity_bytes < minimum:
                 row.update(status='skipped', error='Capacity below maximum task footprint')
@@ -86,6 +90,10 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
                 )
                 result = (global_schedule(tasks, cfg) if policy == 'global-planner'
                           else Simulator(tasks, cfg).run())
+                if policy == 'global-planner':
+                    row['validation'] = 'failed'
+                    require_valid(tasks, cfg, result)
+                    row.update(validation='passed', lower_bound_us=lower_bound_us(tasks, cfg))
                 if result.completed_jobs != len(tasks):
                     raise SimulationError('Incomplete task execution')
                 if result.peak_bytes > capacity_bytes:

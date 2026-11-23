@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'src'))
 from nntile_sim.parser import parse_tasks
 from nntile_sim.core.engine import Config, Simulator
+from nntile_sim.core.validation import require_valid
+from nntile_sim.core.scheduling.bounds import lower_bound_us
 from nntile_sim.core.global_planner import schedule as global_schedule
 
 MIB = 1024 ** 2
@@ -74,6 +76,8 @@ def run(payload):
                      prefetch_depth=0)
         try:
             result = global_schedule(tasks, cfg) if policy == 'global-planner' else Simulator(tasks, cfg).run()
+            if policy == 'global-planner':
+                require_valid(tasks, cfg, result)
             if result.completed_jobs != len(tasks) or result.peak_bytes > cfg.capacity_bytes:
                 raise ValueError('Недопустимое или неполное расписание')
             events = [{'lane': e.lane, 'action': e.action, 'handle': e.handle,
@@ -85,6 +89,8 @@ def run(payload):
                             'peak_bytes': result.peak_bytes, 'h2d_bytes': result.h2d_bytes,
                             'd2h_bytes': result.d2h_bytes, 'completed_jobs': result.completed_jobs,
                             'busy_us': busy, 'compute_idle_us': max(0.0, result.makespan_us - busy['Compute']),
+                            'validation': 'passed' if policy == 'global-planner' else None,
+                            'lower_bound_us': lower_bound_us(tasks, cfg) if policy == 'global-planner' else None,
                             'events': events})
         except (ValueError, RuntimeError, AssertionError) as exc:
             results.append({'policy': policy, 'status': 'error', 'error': str(exc)})

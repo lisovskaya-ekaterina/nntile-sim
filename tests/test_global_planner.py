@@ -138,3 +138,19 @@ class GlobalPlannerExactTests(TestCase):
         self.assertAlmostEqual(result.makespan_us, 17.5)
         saves = [e.handle for e in result.events if e.lane == "D2H"]
         self.assertEqual(saves, ["B:0", "D:0"])
+
+    def test_prefetch_order_by_first_consumer(self):
+        from scripts.validate_global_planner import validate
+
+        tasks = make_tasks([
+            [("A", "R"), ("D", "R")],
+            [("A", "R"), ("B", "RW")],
+            [("C", "RW")],
+            [("E", "R"), ("B", "R"), ("D", "RW")],
+            [("D", "R")],
+            [("C", "W"), ("A", "R"), ("B", "RW")],
+        ])
+        cfg = Config(3, 1, 1, chunk_size_bytes=1, compute_order="trace")
+        actual = self.assert_optimal(tasks, cfg)
+        self.assertAlmostEqual(actual.makespan_us, 9)
+        self.assertEqual(validate(tasks, cfg, actual)[0], [])

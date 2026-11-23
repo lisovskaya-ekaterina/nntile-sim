@@ -1,0 +1,7 @@
+trace,tasks,capacity_mib,h2d_gbps,d2h_gbps,policy,makespan_s,planner_lower_bound_s
+mbs1,5484,768,0.5,0.5,lru-demand,305.518436672,
+mbs1,5484,768,0.5,0.5,belady-demand,301.912977712,
+mbs1,5484,768,0.5,0.5,global-planner,247.162272,247.162272
+mbs4,5452,768,0.4,0.4,lru-demand,1195.7432107,
+mbs4,5452,768,0.4,0.4,belady-demand,1187.60294058,
+mbs4,5452,768,0.4,0.4,global-planner,1136.37281082,1134.88105242

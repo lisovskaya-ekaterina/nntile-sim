@@ -1,4 +1,3 @@
-
 statistics.ipynb
 # Python
 .venv/
@@ -11,7 +10,3 @@ __pycache__/
 .DS_Store
 # Generated simulation outputs
 /results/
-
-# Generated simulation outputs
-/results/
-*.egg-info/
