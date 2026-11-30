@@ -3,6 +3,7 @@
 :root{font-family:system-ui,sans-serif;color:#19313b;background:#f7f8f5}*{box-sizing:border-box}body{margin:0}main{max-width:1400px;margin:auto;padding:28px 24px 70px}h1{font:700 clamp(32px,4vw,54px)/1.1 Georgia,serif;margin:6px 0}h2{font-size:20px;margin:0 0 14px}.muted{color:#667b7d}.panel{background:white;border:1px solid #dbe4df;border-radius:14px;padding:20px;margin-top:18px;box-shadow:0 3px 16px #1a35300a}.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:15px}label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:650}input,select,button{font:inherit}input[type=number],select{border:1px solid #c4d1cb;border-radius:8px;padding:10px;width:100%;background:white;color:inherit}button{border:0;border-radius:9px;background:#087d75;color:white;padding:12px 22px;cursor:pointer;font-weight:700}button:disabled{opacity:.45;cursor:not-allowed}.status{margin-left:12px;font-size:14px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.card{border:1px solid #e0e9e5;border-radius:10px;padding:15px}.card strong{display:block;font-size:23px;font-variant-numeric:tabular-nums}.card small{color:#61777b}canvas{display:block;width:100%;height:260px;border:1px solid #e2e9e5;border-radius:8px;cursor:crosshair}.plotControls{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin:0 0 12px}.plotControls select{width:auto}.plotControls input[type=range]{width:200px}.detail{background:#eef5f1;border-radius:8px;padding:12px;min-height:46px;font-size:14px;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px;border-bottom:1px solid #e0e8e3;text-align:left}th{background:#eef5f1}.scroll{overflow:auto}#results{display:none}.error{color:#a72b23}header{border-top:5px solid #087d75;padding-top:16px}footer{margin-top:25px;font-size:13px;color:#71817c}
 summary{cursor:pointer;font-weight:650}details[open]>summary{margin-bottom:16px}details h3{font-size:16px;margin:18px 0 8px}
 .overlap-row{display:grid;grid-template-columns:8em 1fr;align-items:center;gap:12px;margin:12px 0}
+.overlap-row>strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .overlap-bar{display:flex;height:26px;overflow:hidden;border-radius:7px;background:#eef2f0}
 .overlap-dot{display:inline-block;width:.8em;height:.8em;border-radius:50%;margin-right:.6em}
 #overlapPanel table{margin-top:16px;font-variant-numeric:tabular-nums}
@@ -19,8 +20,21 @@ summary{cursor:pointer;font-weight:650}details[open]>summary{margin-bottom:16px}
 .sim-builder{margin:22px 0 18px}
 .sim-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:12px;margin-top:12px}
 .sim-card{background:#f5f8f6;border:1px solid #dbe4df;border-radius:10px;padding:15px;min-width:0;display:flex;flex-direction:column;gap:10px}
-.sim-card h3{font-size:16px;margin:0 0 2px}
+.sim-card h3{font-size:16px;margin:0 0 2px;overflow-wrap:anywhere}
+.sim-card input[type=text]{min-width:0;width:100%;border:1px solid #c4d1cb;border-radius:8px;padding:8px;color:inherit}
+#results .card,#results table :is(th,td):first-child,#overlapHead th{overflow-wrap:anywhere}
+#results table :is(th,td):first-child,#overlapHead th{max-inline-size:16rem}
+#viewPolicy{max-inline-size:min(100%,24rem)}
+.result-configuration{margin-top:8px;font-size:13px}
+.result-configuration dl{margin:0}
+.result-configuration dt{font-weight:650}
+.result-configuration dd{margin:0 0 6px}
 .sim-card .sim-actions{margin-top:auto}
+.plan-options,.pass-list{display:grid;gap:10px}
+.pass-list{padding-left:22px}
+.pass-list .sim-actions{margin-top:4px}
+.pass-list .sim-actions button{padding:5px 8px}
+.sim-card .error,.sim-card .executor{margin:0;font-size:13px}
 .sim-actions{display:flex;gap:8px;flex-wrap:wrap;padding-top:4px}
 .sim-actions button{padding:7px 12px;background:white;color:#126661;border:1px solid #cddbd4;font-size:13px}
 .sim-actions button:hover:not(:disabled){background:#edf5f1}
@@ -42,20 +56,21 @@ summary{cursor:pointer;font-weight:650}details[open]>summary{margin-bottom:16px}
 </div>
 </div>
 </fieldset><button type="button" id="run" disabled>Запустить симуляции</button><p id="runHint" class="muted" hidden>Заполните параметры каждой карточки и проверьте совместимость стратегий.</p><span id="status" class="status muted" role="status">Ожидание запуска</span></section>
-<div id="results"><section class="panel"><h2>Полное время выполнения</h2><p id="resultOrder" class="muted"></p><div id="cards" class="cards"></div></section><section class="panel" id="overlapPanel" hidden><h2>Совместная работа Compute, H2D и D2H</h2>
+<div id="results"><section class="panel"><h2>Полное время выполнения</h2><p id="resultOrder" class="muted"></p><div id="cards" class="cards"></div></section><section class="panel" id="passResults" hidden><h2>Преобразования расписания</h2>
+<div class="scroll"><table><thead><tr><th>Симуляция</th><th>Проход</th><th>До, мкс</th><th>Кандидат, мкс</th><th>После, мкс</th><th>Δ, мкс</th><th>Решение</th></tr></thead><tbody id="passRows"></tbody></table></div></section><section class="panel" id="overlapPanel" hidden><h2>Совместная работа Compute, H2D и D2H</h2>
 <p class="muted">Каждая полоса — 100% времени выполнения своего алгоритма. Цвет показывает, какие линии работали одновременно.</p>
-<div id="overlapBars" aria-hidden="true"></div><div class="scroll"><table aria-label="Доля времени в каждом состоянии"><thead id="overlapHead"></thead><tbody id="overlapRows"></tbody><tfoot id="overlapTotal"></tfoot></table></div></section><section class="panel"><details><summary>Подробности по пересылкам и памяти</summary><h3>Трафик, пик памяти и перекрытие с вычислениями</h3><div class="scroll"><table><thead><tr><th>Алгоритм</th><th>H2D, МиБ</th><th>D2H, МиБ</th><th>Операций H2D / D2H</th><th>Пик Reserved, МиБ</th><th>Пересылки во время Compute, с</th></tr></thead><tbody id="metrics"></tbody></table></div>
+<div id="overlapBars" aria-hidden="true"></div><div class="scroll"><table aria-label="Доля времени в каждом состоянии"><thead id="overlapHead"></thead><tbody id="overlapRows"></tbody><tfoot id="overlapTotal"></tfoot></table></div></section><section class="panel"><details><summary>Подробности по пересылкам и памяти</summary><h3>Трафик, пик памяти и перекрытие с вычислениями</h3><div class="scroll"><table><thead><tr><th>Симуляция</th><th>H2D, МиБ</th><th>D2H, МиБ</th><th>Операций H2D / D2H</th><th>Пик Reserved, МиБ</th><th>Пересылки во время Compute, с</th></tr></thead><tbody id="metrics"></tbody></table></div>
 <div id="prefetchDetails" hidden><h3>Предварительные загрузки</h3>
-<div class="scroll"><table><thead><tr><th>Алгоритм</th><th>Загружено</th><th>Использовано</th><th>Вытеснено до чтения</th><th>Загружено повторно</th><th>Δ H2D к Prefetch OFF, МиБ</th><th>Δ D2H к Prefetch OFF, МиБ</th></tr></thead><tbody id="prefetchRows"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>Симуляция</th><th>Загружено</th><th>Использовано</th><th>Вытеснено до чтения</th><th>Загружено повторно</th><th>Δ H2D к Prefetch OFF, МиБ</th><th>Δ D2H к Prefetch OFF, МиБ</th></tr></thead><tbody id="prefetchRows"></tbody></table></div>
 <p class="muted">Количество и объём в МиБ. Повторная загрузка учитывается для той же версии после вытеснения. Δ показывается при наличии обоих прогонов одной политики.</p></div>
 <h3>Пересечения линий</h3>
-<div class="scroll"><table><thead><tr><th>Алгоритм</th><th>Compute ∩ H2D, с</th><th>Compute ∩ D2H, с</th><th>H2D ∩ D2H, с</th><th>Все три, с</th></tr></thead><tbody id="intersectionRows"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>Симуляция</th><th>Compute ∩ H2D, с</th><th>Compute ∩ D2H, с</th><th>H2D ∩ D2H, с</th><th>Все три, с</th></tr></thead><tbody id="intersectionRows"></tbody></table></div>
 <p class="muted">В каждое попарное пересечение входит время совместной работы всех трёх линий.</p>
 <h3>Занятость каналов</h3>
-<div class="scroll"><table><thead><tr><th>Алгоритм</th><th>Канал</th><th>Занят, с</th><th>Доля от makespan</th><th>Весь простой, с</th><th>Паузы между операциями, с</th></tr></thead><tbody id="channelRows"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>Симуляция</th><th>Канал</th><th>Занят, с</th><th>Доля от makespan</th><th>Весь простой, с</th><th>Паузы между операциями, с</th></tr></thead><tbody id="channelRows"></tbody></table></div>
 <p class="muted">Весь простой включает время до первой и после последней операции канала. Последний столбец показывает только паузы внутри этого интервала.</p>
 <h3>Пересылки во время простоя Compute</h3>
-<div class="scroll"><table><thead><tr><th>Алгоритм</th><th>Только H2D, с</th><th>Только D2H, с</th><th>Оба канала, с</th><th>Без пересылок, с</th></tr></thead><tbody id="pauseRows"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>Симуляция</th><th>Только H2D, с</th><th>Только D2H, с</th><th>Оба канала, с</th><th>Без пересылок, с</th></tr></thead><tbody id="pauseRows"></tbody></table></div>
 <p class="muted">Четыре значения в строке в сумме дают простой Compute. Они показывают, какие каналы работали во время паузы.</p></details></section>
 <section class="panel"><h2>Временная диаграмма</h2><div class="plotControls"><label>Симуляция<select id="viewPolicy"></select></label><label>Масштаб<input type="range" id="zoom" min="0" max="100" value="0"></label><label>Положение<input type="range" id="pan" min="0" max="1000" value="0"></label><button id="reset" type="button">Весь граф</button></div><p class="muted" style="font-size:13px">Compute — синий, H2D — зелёный, D2H — оранжевый. Кликните по операции для подробностей. Масштаб и положение действуют на оба графика.</p><canvas id="timeline"></canvas><h2 style="margin-top:20px">Использование GPU-памяти</h2><div class="memory-legend" role="group" aria-label="Линии графика памяти">
 <label style="--ink:#344787"><input type="checkbox" id="showReserved" checked>Reserved · зарезервировано</label>
@@ -69,6 +84,9 @@ summary{cursor:pointer;font-weight:650}details[open]>summary{margin-bottom:16px}
 const $ = id => document.getElementById(id);
 const MIB = 1048576;
 const fields = {
+  executor: {label:'Исполнитель', values:{
+    auto:'Авто', reactive:'Реактивный', fifo:'Плановый FIFO', pack:'Pack',
+  }},
   h2d: {label:'Загрузка H2D', values:{
     demand:'По требованию',
     prefetch:'По требованию + Prefetch для открытых задач',
@@ -78,8 +96,12 @@ const fields = {
     consumer:'В порядке потребления',
     backward:'Обратный проход от потребителя',
   }},
-  victim: {label:'Выбор жертвы', values:{lru:'LRU',belady:'Belady','expected-release':'MRS — по ожидаемому освобождению памяти'}},
-  d2h: {label:'Выгрузка D2H', values:{evict:'При вытеснении',lrp:'По плану (LRP)'}},
+  victim: {label:'Выбор жертвы', values:{
+    lru:'LRU', belady:'Belady', 'expected-release':'MRS — по ожидаемому освобождению памяти',
+    'historical-next-use':'По сроку освобождения, затем по дальности использования',
+    'historical-clean-first':'По сроку освобождения, затем без записи',
+  }},
+  d2h: {label:'Выгрузка D2H', values:{evict:'При вытеснении',lrp:'В очередь при готовности версии (LRP)',plan:'По порядку операций плана'}},
   residency_end: {label:'Окончание резидентности', values:{
     off:'Текущее поведение',
     'release-dead':'Release Dead — после последнего использования или перед полной перезаписью',
@@ -88,24 +110,79 @@ const fields = {
   }},
   sorting: {label:'Сортировка передач', values:{off:'OFF',on:'ON'}},
 };
+const passLabels = {
+  'advance-writebacks':'Advance Writebacks · D2H в свободные окна',
+  'early-writes':'Early Writes · D2H ближе к записи версии',
+  'prioritize-consumers':'Prioritize Consumers · приоритет ближайшего потребителя H2D',
+  'prefetch-cleanup':'Prefetch Cleanup · удалить неиспользованные загрузки',
+  'improve-prefetch':'Improve Prefetch · перепланировать вокруг простоя Compute',
+};
+const passReasons = {
+  improved:'Makespan уменьшился',
+  'equal-cleanup':'Неиспользованные загрузки удалены при том же makespan',
+  'no-candidate':'Проход не нашёл изменений',
+  'no-improvement':'Кандидат не улучшил makespan',
+  'below-threshold':'Улучшение не превышает порог 0,000001 мкс',
+  'invalid-schedule':'Кандидат не прошёл проверку расписания',
+  capacity:'Кандидат превышает ёмкость GPU',
+  'h2d-demand':'Нарушена H2D по требованию',
+  'h2d-readiness':'Нарушено условие готовности для Prefetch',
+  'd2h-eviction':'Нарушена D2H при вытеснении',
+  'd2h-lrp':'Нарушен порядок очереди LRP',
+};
+const planFields = {
+  admission_order: {label:'Допуск рабочего набора', values:{
+    original:'Исходный порядок',
+    'reads-first':'Чтения перед выделениями',
+    'reads-first-large':'Чтения перед выделениями, крупные чанки первыми в каждой группе',
+  }},
+  backward_input_order: {label:'Порядок входов обратного прохода', values:{
+    original:'Исходный порядок', 'large-first':'Крупные чанки первыми',
+  }},
+  reverse_loads: {label:'Развернуть порядок входов обратного прохода', values:{off:'Выкл.',on:'Вкл.'}},
+  prefetch_next: {label:'Заранее допускать входы следующей задачи', values:{off:'Выкл.',on:'Вкл.'}},
+  skip_overwritten: {label:'Сохранение грязной версии при вытеснении', values:{
+    auto:'Авто (пропускать D2H перед полной перезаписью)',
+    on:'Пропускать D2H перед полной перезаписью',
+    off:'Сохранять до следующего обращения',
+  }},
+};
+const logicalDefaults = {
+  admission_order:'original', backward_input_order:'original',
+  reverse_loads:'off', prefetch_next:'off', skip_overwritten:'auto',
+};
+const booleanPlanFields = ['reverse_loads', 'prefetch_next'];
 const simulations = [];
 let nextSimulationId = 1;
 
 const orderLabels = {topological:'Topological (NetworkX)', 'submit-time':'Submit Time', trace:'Start Time'};
 
-function simulationName({id, simulationId, configuration, compareOrders, compute_order}) {
-  const {kind, h2d, h2d_plan_order, victim, d2h, sorting, residency_end} = configuration;
-  let title = `Симуляция ${simulationId ?? id}`;
-  if (kind === 'global-planner') title += ' · Global Planner';
-  else if (victim && h2d && d2h) {
-    const sortingName = d2h === 'lrp' && sorting ? 'Sorting ' + fields.sorting.values[sorting] : '';
-    const planName = h2d === 'planned' ? fields.h2d_plan_order.values[h2d_plan_order] : '';
-    title += ' · ' + [fields.victim.values[victim], fields.h2d.values[h2d], planName, fields.d2h.values[d2h], sortingName,
-                      residency_end === 'release-dead' ? 'Release Dead' :
-                        residency_end !== 'off' ? fields.residency_end.values[residency_end] : '']
-      .filter(Boolean).join(' · ');
+function simulationName({id, simulationId, name, compareOrders, compute_order}) {
+  const title = name?.trim() || `Симуляция ${simulationId ?? id}`;
+  if (!compareOrders) return title;
+  return `${title} · ${compute_order === 'topological' ? 'Topological' : 'Submit Time'}`;
+}
+
+function configurationDetails(result, shared, open) {
+  const {configuration, compute_order} = result;
+  const rows = configuration.kind === 'global-planner' ? [['Режим', 'Global Planner']]
+    : visibleFields(configuration).map(key => [
+      fields[key].label,
+      fields[key].values[configuration[key] ?? 'auto'],
+    ]);
+  for (const key of visiblePlanFields(configuration)) {
+    const value = configuration[key] ?? logicalDefaults[key];
+    rows.push([planFields[key].label, planFields[key].values[value === true ? 'on' : value]]);
   }
-  return compareOrders ? `${title} · ${orderLabels[compute_order]}` : title;
+  if (configuration.kind === 'strategies') {
+    rows.push(['Преобразования', (configuration.passes || []).map(name => passLabels[name]).join(' → ') || 'Нет']);
+  }
+  rows.push(['Порядок Compute', orderLabels[compute_order]], ['Трасса', shared.trace],
+    ['Память GPU, МиБ', shared.capacity_mib], ['Размер чанка, МиБ', shared.chunk_mib],
+    ['H2D, ГБ/с', shared.h2d_gbps], ['D2H, ГБ/с', shared.d2h_gbps]);
+  return `<details class="result-configuration" data-result-id="${result.id}"${open ? ' open' : ''}><summary>Конфигурация</summary><dl>
+    ${rows.map(([label, value]) => `<dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd>`).join('')}
+  </dl></details>`;
 }
 
 function visibleFields(configuration) {
@@ -114,26 +191,113 @@ function visibleFields(configuration) {
     (key !== 'h2d_plan_order' || configuration.h2d === 'planned'));
 }
 
+function effectiveExecutor({executor = 'auto', h2d, d2h}) {
+  if (executor !== 'auto') return executor;
+  if (!h2d || !d2h) return '';
+  return d2h === 'evict' && h2d !== 'planned' ? 'reactive' : 'fifo';
+}
+
+function cardConfiguration(configuration) {
+  // Pack has one D2H mode. Keep the FIFO trigger for when the user switches back.
+  return configuration.executor === 'pack' ? {...configuration, d2h:'plan'} : configuration;
+}
+
+function visiblePlanFields(configuration) {
+  if (!['fifo','pack'].includes(effectiveExecutor(configuration)) || !configuration.h2d) return [];
+  const planned = configuration.h2d === 'planned';
+  const backward = planned && configuration.h2d_plan_order === 'backward';
+  return [
+    ...(backward ? ['backward_input_order', 'reverse_loads'] : ['admission_order']),
+    ...(planned ? ['prefetch_next'] : []),
+    'skip_overwritten',
+  ];
+}
+
+function compatibilityMessage(configuration) {
+  const {h2d, d2h, victim} = configuration;
+  const executor = effectiveExecutor(configuration);
+  if (executor === 'pack' && h2d && h2d !== 'planned') {
+    return 'Pack укладывает готовый поток операций. Выберите H2D «По плану».';
+  }
+  if (executor === 'reactive') {
+    if (h2d === 'planned' || (d2h && d2h !== 'evict')) {
+      return 'Реактивный симулятор решает, когда загрузить и вытеснить чанк, во время исполнения. '
+        + 'Выберите H2D по требованию и D2H при вытеснении.';
+    }
+    if (['historical-next-use','historical-clean-first'].includes(victim)) {
+      return 'Исторической политике нужен дедлайн логического запроса. Выберите FIFO или Pack.';
+    }
+  }
+  return '';
+}
+
 function canRun() {
-  return simulations.length > 0 && simulations.every(({configuration}) =>
-    configuration.kind === 'global-planner' ||
-    visibleFields(configuration).every(key => configuration[key]));
+  return simulations.length > 0 && simulations.every(simulation => {
+    const configuration = cardConfiguration(simulation.configuration);
+    return configuration.kind === 'global-planner' ||
+      (!compatibilityMessage(configuration) && visibleFields(configuration).every(key => configuration[key]));
+  });
+}
+
+function fieldControl(configuration, key, field, placeholder = false) {
+  const options = Object.entries(field.values)
+    .map(([value, label]) => `<option value="${value}"${value === configuration[key] ? ' selected' : ''}>${label}</option>`)
+    .join('');
+  return `<label>${field.label}<select data-field="${key}" required>
+    ${placeholder ? '<option value="">Выбрать</option>' : ''}${options}</select></label>`;
+}
+
+function passControls(id, passes, open) {
+  const items = passes.map((name, i) => `<li>${passLabels[name]}
+    <div class="sim-actions">
+      <button type="button" data-action="pass-up" data-index="${i}"${i === 0 ? ' disabled' : ''}>Вверх</button>
+      <button type="button" data-action="pass-down" data-index="${i}"${i === passes.length - 1 ? ' disabled' : ''}>Вниз</button>
+      <button type="button" data-action="pass-remove" data-index="${i}">Удалить проход</button>
+    </div></li>`).join('');
+  const options = Object.entries(passLabels).map(([name,label]) => `<option value="${name}">${label}</option>`).join('');
+  return `<details data-passes="${id}"${open ? ' open' : ''}>
+    <summary>Преобразования расписания${passes.length ? ` (${passes.length})` : ''}</summary>
+    ${items ? `<ol class="pass-list">${items}</ol>` : ''}
+    <label>Проход<select data-pass-picker>${options}</select></label>
+    <div class="sim-actions"><button type="button" data-action="pass-add">Добавить проход</button></div>
+  </details>`;
 }
 
 function renderSimulations() {
+  const openPlans = new Set(Array.from($('simulations').querySelectorAll('details[data-plan][open]'),
+    details => Number(details.dataset.plan)));
+  const openPasses = new Set(Array.from($('simulations').querySelectorAll('details[data-passes][open]'),
+    details => Number(details.dataset.passes)));
   $('simulations').innerHTML = simulations.map(simulation => {
-    const {id, configuration} = simulation;
-    const rules = configuration.kind === 'global-planner' ? '' : visibleFields(configuration).map(key => {
-      const field = fields[key];
-      const options = Object.entries(field.values)
-        .map(([value, label]) => `<option value="${value}"${value === configuration[key] ? ' selected' : ''}>${label}</option>`)
-        .join('');
-      return `<label>${field.label}<select data-field="${key}" required>
-        <option value="">Выбрать</option>${options}</select></label>`;
-    }).join('');
+    const {id} = simulation;
+    const configuration = cardConfiguration(simulation.configuration);
+    const custom = configuration.kind === 'strategies';
+    const executor = effectiveExecutor(configuration);
+    const rules = custom ? visibleFields(configuration).map(key => {
+      if (key === 'd2h' && executor === 'pack') {
+        return fieldControl(configuration, key, {label:fields.d2h.label, values:{plan:fields.d2h.values.plan}});
+      }
+      if (key === 'd2h') {
+        const {evict, lrp} = fields.d2h.values;
+        return fieldControl(configuration, key, {label:fields.d2h.label, values:{evict, lrp}}, true);
+      }
+      return fieldControl(configuration, key, fields[key], key !== 'executor');
+    }).join('') : '';
+    const advanced = custom ? visiblePlanFields(configuration) : [];
+    const detail = advanced.length ? `<details data-plan="${id}"${openPlans.has(id) ? ' open' : ''}>
+      <summary>Логический план</summary><div class="plan-options">
+        ${advanced.map(key => fieldControl(configuration, key, planFields[key])).join('')}
+      </div></details>` : '';
+    const message = custom ? compatibilityMessage(configuration) : '';
     return `<article class="sim-card" data-id="${id}" aria-labelledby="sim-title-${id}">
-      <h3 id="sim-title-${id}">${simulationName(simulation)}</h3>
-      ${rules}
+      <h3 id="sim-title-${id}">${escapeHTML(simulationName(simulation))}</h3>
+      <label>Название<input type="text" data-simulation-name maxlength="48"
+        value="${escapeHTML(simulation.name ?? '')}" placeholder="Симуляция ${id}"></label>
+      ${custom ? rules : '<p class="muted executor">Global Planner</p>'}
+      ${message ? `<p class="error">${message}</p>` : ''}
+      ${custom && executor && !message ? `<p class="muted executor">Исполнитель · ${fields.executor.values[executor]}</p>` : ''}
+      ${detail}
+      ${custom ? passControls(id, configuration.passes, openPasses.has(id)) : ''}
       <div class="sim-actions">
         <button type="button" data-action="duplicate" aria-label="Дублировать симуляцию ${id}">Дублировать</button>
         <button type="button" data-action="remove" aria-label="Удалить симуляцию ${id}">Удалить</button>
@@ -145,7 +309,25 @@ function renderSimulations() {
   $('runHint').hidden = !simulations.length || canRun();
 }
 
+$('simulations').addEventListener('input', event => {
+  if (!event.target.hasAttribute('data-simulation-name')) return;
+  const card = event.target.closest('[data-id]');
+  const simulation = simulations.find(item => item.id === Number(card.dataset.id));
+  simulation.name = event.target.value;
+  card.querySelector('h3').textContent = simulationName(simulation);
+});
+
 $('simulations').addEventListener('change', event => {
+  if (event.target.hasAttribute?.('data-simulation-name')) {
+    if (!dataset) return;
+    const id = Number(event.target.closest('[data-id]').dataset.id);
+    const simulation = simulations.find(item => item.id === id);
+    for (const result of dataset.results) {
+      if (result.simulationId === id) result.name = simulation.name;
+    }
+    renderResultSummaries(true);
+    return;
+  }
   const field = event.target.dataset.field;
   if (!field) return;
   const id = Number(event.target.closest('[data-id]').dataset.id);
@@ -160,8 +342,24 @@ $('simulations').addEventListener('click', event => {
   if (!button) return;
   const id = Number(button.closest('[data-id]').dataset.id);
   const index = simulations.findIndex(item => item.id === id);
-  if (button.dataset.action === 'duplicate') {
-    const duplicate = {id:nextSimulationId++, configuration:{...simulations[index].configuration}};
+  const action = button.dataset.action;
+  if (action.startsWith('pass-')) {
+    const passes = simulations[index].configuration.passes;
+    const passIndex = Number(button.dataset.index);
+    if (action === 'pass-add') {
+      passes.push(button.closest('[data-id]').querySelector('[data-pass-picker]').value);
+    } else if (action === 'pass-remove') {
+      passes.splice(passIndex, 1);
+    } else {
+      const target = passIndex + (action === 'pass-up' ? -1 : 1);
+      [passes[passIndex], passes[target]] = [passes[target], passes[passIndex]];
+    }
+    renderSimulations();
+    $('simulations').querySelector(`[data-id="${id}"] [data-action="pass-add"]`).focus();
+  } else if (action === 'duplicate') {
+    const configuration = simulations[index].configuration;
+    const duplicate = {id:nextSimulationId++, configuration:{...configuration}};
+    if (configuration.passes) duplicate.configuration.passes = [...configuration.passes];
     simulations.splice(index + 1, 0, duplicate);
     renderSimulations();
     $('simulations').querySelector(`[data-id="${duplicate.id}"] select, [data-id="${duplicate.id}"] button`).focus();
@@ -176,7 +374,8 @@ $('simulations').addEventListener('click', event => {
 
 function addSimulation(kind) {
   const id = nextSimulationId++;
-  const configuration = kind === 'strategies' ? {kind, h2d_plan_order:'consumer', residency_end:'off'} : {kind};
+  const configuration = kind === 'strategies'
+    ? {kind, executor:'auto', h2d_plan_order:'consumer', residency_end:'off', passes:[], ...logicalDefaults} : {kind};
   simulations.push({id, configuration});
   renderSimulations();
   $('simulations').querySelector(`[data-id="${id}"] select, [data-id="${id}"] button`).focus();
@@ -289,7 +488,7 @@ function renderOverlap(runs) {
       const value = shares[mask];
       return value > 0 ? `<span style="width:${value}%;background:${color}" title="${label} · ${percent(value)}"></span>` : '';
     }).join('');
-    return `<div class="overlap-row"><strong>${name}</strong><div class="overlap-bar">${segments}</div></div>`;
+    return `<div class="overlap-row"><strong title="${name}">${name}</strong><div class="overlap-bar">${segments}</div></div>`;
   }).join('');
   $('overlapHead').innerHTML = '<tr><th scope="col">Состояние</th>' +
     runs.map(run => `<th scope="col">${run.name}</th>`).join('') + '</tr>';
@@ -302,8 +501,10 @@ function renderOverlap(runs) {
 }
 
 function renderPrefetch(results) {
-  const byPolicy = new Map(results.map(result => [`${result.compute_order}:${result.policy}`, result]));
-  const rows = results.filter(result => result.configuration.h2d === 'prefetch' && result.configuration.d2h === 'evict').map(result => {
+  const reactive = results.filter(result => result.executor === 'reactive' &&
+    !(result.pass_log || []).some(step => step.accepted));
+  const byPolicy = new Map(reactive.map(result => [`${result.compute_order}:${result.policy}`, result]));
+  const rows = reactive.filter(result => result.configuration.h2d === 'prefetch').map(result => {
     const off = byPolicy.get(`${result.compute_order}:${result.policy.replace('-prefetch', '-demand')}`);
     const stats = result.prefetch_stats;
     const values = ['loaded','used','evicted_unused','reload'].map(key =>
@@ -312,10 +513,26 @@ function renderPrefetch(results) {
       const delta = off ? (result[key]-off[key])/MIB : null;
       values.push(delta === null ? '—' : (delta > 0 ? '+' : '')+num(delta,3));
     }
-    return `<tr><th scope="row">${simulationName(result)}</th>${values.map(value => `<td>${value}</td>`).join('')}</tr>`;
+    return `<tr><th scope="row">${escapeHTML(simulationName(result))}</th>${values.map(value => `<td>${value}</td>`).join('')}</tr>`;
   });
   $('prefetchDetails').hidden = !rows.length;
   $('prefetchRows').innerHTML = rows.join('');
+}
+
+function renderPassResults(results) {
+  const rows = results.flatMap(result => (result.pass_log || []).map((step, index) => {
+    const time = value => value == null ? '—' : num(value, 6);
+    const reason = passReasons[step.reason] || step.reason;
+    const label = index === 0
+      ? `<th rowspan="${result.pass_log.length}">${escapeHTML(simulationName(result))}</th>` : '';
+    return `<tr>${label}
+      <td>${index + 1}. ${passLabels[step.name]}</td><td>${time(step.before_us)}</td>
+      <td>${time(step.candidate_us)}</td><td>${time(step.after_us)}</td><td>${time(step.delta_us)}</td>
+      <td>${step.accepted ? 'Принят' : 'Отклонён'} · ${escapeHTML(reason)}
+      ${step.detail ? `<br><small>${escapeHTML(step.detail)}</small>` : ''}</td></tr>`;
+  }));
+  $('passResults').hidden = !rows.length;
+  $('passRows').innerHTML = rows.join('');
 }
 
 function renderChannels(results) {
@@ -325,7 +542,7 @@ function renderChannels(results) {
   const pauses = [];
   const traffic = [];
   for (const result of results) {
-    const name = simulationName(result);
+    const name = escapeHTML(simulationName(result));
     const duration = result.makespan_us;
     const spans = result.state_us;
     runs.push({name, shares: Object.fromEntries(Object.entries(spans).map(([key, time]) => [key, duration > 0 ? 100 * time / duration : null]))});
@@ -341,11 +558,35 @@ function renderChannels(results) {
   $('intersectionRows').innerHTML = results.map(result => {
     const values = ['compute_h2d','compute_d2h','h2d_d2h','all_three']
       .map(key => `<td>${seconds(result.overlap_us[key])}</td>`).join('');
-    return `<tr><th scope="row">${simulationName(result)}</th>${values}</tr>`;
+    return `<tr><th scope="row">${escapeHTML(simulationName(result))}</th>${values}</tr>`;
   }).join('');
   renderPrefetch(results);
   $('channelRows').innerHTML = rows.join('');
   $('pauseRows').innerHTML = pauses.join('');
+}
+
+function renderResultSummaries(preserveView = false) {
+  const previous = preserveView ? $('viewPolicy').value : '';
+  const expanded = new Set(preserveView
+    ? Array.from($('cards').querySelectorAll('details[data-result-id][open]'), item => item.dataset.resultId)
+    : []);
+  const good = dataset.results.filter(result => result.status === 'ok');
+  $('cards').innerHTML = dataset.results.map(result => {
+    const values = result.status === 'ok'
+      ? `<strong>${num(result.makespan_us/1e6,6)} с</strong>
+         <small>Расчёт расписания: ${num(result.planner_time_s,4)} с</small><br>
+         <small>Простой Compute: ${num(result.compute_idle_us/1e6,6)} с</small>
+         ${result.validation === 'passed' ? '<small> · Расписание проверено</small>' : ''}`
+      : `<div class="error">${escapeHTML(result.error)}</div>`;
+    const executorLabel = fields.executor.values[result.executor];
+    return `<div class="card"><small>${escapeHTML(simulationName(result))}</small>
+      ${executorLabel ? `<div class="muted executor">Исполнитель · ${executorLabel}</div>` : ''}${values}${configurationDetails(result, dataset.shared, expanded.has(String(result.id)))}</div>`;
+  }).join('');
+  renderPassResults(good);
+  renderChannels(good);
+  $('viewPolicy').innerHTML = good.map(result =>
+    `<option value="${result.id}">${escapeHTML(simulationName(result))}</option>`).join('');
+  if (good.some(result => String(result.id) === previous)) $('viewPolicy').value = previous;
 }
 
 async function init(){try{let res=await fetch('/api/traces');if(!res.ok)throw Error('Сервер недоступен');let data=await res.json();$('trace').innerHTML=data.traces.map(t=>`<option value="${escapeHTML(t)}">${escapeHTML(t)}</option>`).join('');if(!data.traces.length)$('status').textContent='Нет .rec файлов в examples/'}catch(e){$('status').textContent=e.message+' — откройте страницу через dashboard_server.py'}}
@@ -353,17 +594,27 @@ $('run').onclick = async () => {
   if (!canRun()) return;
   const configurations = [];
   const indices = new Map();
-  const requested = simulations.map(({id, configuration}) => {
+  const requested = simulations.map(({id, name, configuration:settings}) => {
+    const configuration = cardConfiguration(settings);
     const options = {kind:configuration.kind};
     if (configuration.kind === 'strategies') {
-      for (const key of visibleFields(configuration)) options[key] = configuration[key];
+      for (const key of visibleFields(configuration)) {
+        if (key !== 'executor' || configuration[key] !== 'auto') options[key] = configuration[key];
+      }
+      if (configuration.passes.length) options.passes = [...configuration.passes];
+      for (const key of visiblePlanFields(configuration)) {
+        const value = configuration[key];
+        if (value !== logicalDefaults[key]) {
+          options[key] = booleanPlanFields.includes(key) ? value === 'on' : value;
+        }
+      }
     }
     const signature = JSON.stringify(options);
     if (!indices.has(signature)) {
       indices.set(signature, configurations.length);
       configurations.push(options);
     }
-    return {id, configuration:options, resultIndex:indices.get(signature)};
+    return {id, name, configuration:options, resultIndex:indices.get(signature)};
   });
   const body = {
     trace:$('trace').value,
@@ -412,24 +663,12 @@ $('run').onclick = async () => {
       ? ` · задач без SubmitTime в начале: ${num(data.missing_submit_time,0)}` : '';
     const chunkLabel = Number.isFinite(data.chunk_mib) ? ` · Размер чанка: ${num(data.chunk_mib,6)} МиБ` : '';
     $('resultOrder').textContent = `Порядок Compute: ${orderTitle}${prefix}${chunkLabel}`;
-    dataset = {...data, results};
-    const good = dataset.results.filter(result => result.status === 'ok');
-    $('cards').innerHTML = dataset.results.map(result => {
-      const values = result.status === 'ok'
-        ? `<strong>${num(result.makespan_us/1e6,6)} с</strong>
-           <small>Расчёт расписания: ${num(result.planner_time_s,4)} с</small><br>
-           <small>Простой Compute: ${num(result.compute_idle_us/1e6,6)} с</small>
-           ${result.validation === 'passed' ? '<small> · Расписание проверено</small>' : ''}`
-        : `<div class="error">${escapeHTML(result.error)}</div>`;
-      return `<div class="card"><small>${simulationName(result)}</small>${values}</div>`;
-    }).join('');
-    renderChannels(good);
-    $('viewPolicy').innerHTML = good.map(result =>
-      `<option value="${result.id}">${simulationName(result)}</option>`).join('');
+    dataset = {...data, results, shared:{...body, chunk_mib:data.chunk_mib ?? body.chunk_mib}};
+    renderResultSummaries();
     $('results').style.display = 'block';
     $('zoom').value = 0;
     $('pan').value = 0;
-    $('status').textContent = `Задач: ${num(data.tasks,0)} · успешных симуляций: ${good.length} из ${results.length}`;
+    $('status').textContent = `Задач: ${num(data.tasks,0)} · успешных симуляций: ${results.filter(result => result.status === 'ok').length} из ${results.length}`;
     current = view();
     $('memory').closest('section').hidden = !current;
     if (current) {

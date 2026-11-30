@@ -17,7 +17,8 @@ from nntile_sim.parser import parse_tasks
 from nntile_sim.core.engine import VICTIM_POLICIES, Config
 from nntile_sim.core.validation import require_valid
 from nntile_sim.core.scheduling.bounds import lower_bound_us
-from nntile_sim.core.scheduling.planned_schedule import H2D_PLAN_ORDERS
+from nntile_sim.core.scheduling.schedule_passes import RESIDENCY_PASSES
+from nntile_sim.core.scheduling.planned_schedule import H2D_PLAN_ORDERS, PLAN_VICTIM_POLICIES, LogicalPlanOptions
 from nntile_sim.core.scheduling.strategies import RESIDENCY_END_MODES, STRATEGIES_BY_POLICY, Strategies
 from nntile_sim.core.global_planner import schedule as global_schedule
 
@@ -49,23 +50,37 @@ def requested_configurations(payload):
                 raise ValueError(f'{label}: неизвестный тип')
             h2d, victim, d2h = (item.get(key) for key in ('h2d', 'victim', 'd2h'))
             if (h2d not in ('demand', 'prefetch', 'planned')
-                    or victim not in VICTIM_POLICIES or d2h not in ('evict', 'lrp')):
+                    or victim not in PLAN_VICTIM_POLICIES or d2h not in ('evict', 'lrp', 'plan')):
                 raise ValueError(f'{label}: выберите H2D, политику вытеснения и D2H')
             sorting = item.get('sorting')
             h2d_plan_order = item.get('h2d_plan_order', 'consumer')
             if 'h2d_plan_order' in item and (h2d != 'planned' or h2d_plan_order not in H2D_PLAN_ORDERS):
                 raise ValueError(f'{label}: выберите допустимый порядок для плановой H2D')
-            if d2h == 'lrp':
-                if sorting not in ('off', 'on'):
-                    raise ValueError(f'{label}: для LRP выберите Sorting OFF или ON')
-            else:
-                if 'sorting' in item:
-                    raise ValueError(f'{label}: Sorting доступен только для LRP')
             residency_end = item.get('residency_end', 'off')
             if not isinstance(residency_end, str) or residency_end not in RESIDENCY_END_MODES:
                 raise ValueError(f'{label}: неизвестное правило окончания резидентности')
-            result.append(Strategies(h2d, victim, d2h, sorting == 'on', h2d_plan_order,
-                                     residency_end_mode=residency_end))
+            logical_plan = LogicalPlanOptions(
+                prefetch_next=item.get('prefetch_next', False),
+                admission_order=item.get('admission_order', 'original'),
+                backward_input_order=item.get('backward_input_order', 'original'),
+                reverse_loads=item.get('reverse_loads', False),
+                skip_overwritten=item.get('skip_overwritten', 'auto'),
+            )
+            passes = item.get('passes', [])
+            if not isinstance(passes, list):
+                raise ValueError(f'{label}: passes должен быть упорядоченным списком преобразований')
+            try:
+                strategies = Strategies(h2d, victim, d2h, sorting == 'on', h2d_plan_order,
+                                        residency_end_mode=residency_end, logical_plan=logical_plan,
+                                        executor=item.get('executor', 'auto'), passes=tuple(passes))
+            except ValueError as exc:
+                raise ValueError(f'{label}: {exc}') from exc
+            if d2h == 'lrp':
+                if sorting not in ('off', 'on'):
+                    raise ValueError(f'{label}: для LRP выберите Sorting OFF или ON')
+            elif 'sorting' in item:
+                raise ValueError(f'{label}: Sorting доступен только для LRP')
+            result.append(strategies)
         return result
 
     policies = payload.get('policies')
@@ -108,6 +123,7 @@ def run(payload):
         global_planner = strategies is None
         reactive = not global_planner and strategies.reactive
         policy = 'global-planner' if global_planner else strategies.policy
+        executor = 'pack' if global_planner else strategies.effective_executor
         cfg = Config(capacity_bytes=round(capacity * MIB),
                      h2d_bytes_per_us=h2d * 1000.0,
                      d2h_bytes_per_us=d2h * 1000.0,
@@ -129,7 +145,9 @@ def run(payload):
                        'end_us': e.end_us, 'used_bytes_after': e.used_bytes_after}
                       for e in result.events]
             activity = channel_activity(result.events, result.makespan_us)
-            results.append({'policy': policy, 'status': 'ok', 'makespan_us': result.makespan_us,
+            residency_changed = any(step['accepted'] and step['name'] in RESIDENCY_PASSES
+                                    for step in result.pass_log)
+            results.append({'policy': policy, 'executor': executor, 'status': 'ok', 'makespan_us': result.makespan_us,
                             'peak_bytes': result.peak_bytes, 'h2d_bytes': result.h2d_bytes,
                             'd2h_bytes': result.d2h_bytes, 'completed_jobs': result.completed_jobs,
                             **activity, 'compute_idle_us': max(0.0, result.makespan_us - activity['busy_us']['Compute']),
@@ -137,15 +155,16 @@ def run(payload):
                             'lower_bound_us': lower_bound_us(tasks, cfg) if global_planner else None,
                             'prefetch_stats': result.prefetch_stats,
                             'planner_time_s': planner_time_s, 'sorting_passes': result.sorting_passes,
+                            'pass_log': result.pass_log,
                             'h2d_count': h2d_count, 'd2h_count': d2h_count,
                             **({} if global_planner else {
-                                'voluntary_residency_ends': result.voluntary_residency_ends,
-                                'deficit_evictions': sum(e.action == 'DROP' for e in result.events)
-                                - result.voluntary_residency_ends,
+                                'voluntary_residency_ends': None if residency_changed else result.voluntary_residency_ends,
+                                'deficit_evictions': None if residency_changed else (
+                                    sum(e.action == 'DROP' for e in result.events) - result.voluntary_residency_ends),
                             }),
                             'memory': memory_profile(tasks, cfg, result), 'events': events})
         except (ValueError, RuntimeError, AssertionError) as exc:
-            results.append({'policy': policy, 'status': 'error', 'error': str(exc)})
+            results.append({'policy': policy, 'executor': executor, 'status': 'error', 'error': str(exc)})
     return {'trace': trace, 'tasks': len(tasks), 'capacity_mib': capacity, 'chunk_mib': chunk_bytes / MIB,
             'compute_order': order, 'missing_submit_time': sum(t.submit_time is None for t in tasks),
             'results': results}

@@ -120,16 +120,18 @@ def apply_prefetch_candidate(tasks, cfg, candidate):
     return pack(tasks, cfg, candidate.operations)
 
 
-def improve_prefetch(tasks, cfg, original, *, observe=None):
+def improve_prefetch(tasks, cfg, original, *, observe=None, admissible=None, on_invalid=None):
     """Choose the fastest valid one-pass partial-prefetch result."""
     search = ScheduleSearch(original, observe=observe)
 
     def valid(candidate):
         try:
             require_valid(tasks, cfg, candidate)
-        except SimulationError:
+        except SimulationError as exc:
+            if on_invalid is not None:
+                on_invalid(('invalid-schedule', str(exc)))
             return False
-        return True
+        return admissible(candidate) if admissible is not None else True
 
     for edit in prefetch_candidates(tasks, cfg, original):
         candidate = apply_prefetch_candidate(tasks, cfg, edit)

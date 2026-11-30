@@ -102,6 +102,7 @@ class SimulationResult:
     sorting_passes: tuple[str, ...] = ()
     voluntary_residency_ends: int = 0
     spill_drops: set[tuple[str, int]] = field(default_factory=set)
+    pass_log: list[dict] = field(default_factory=list)
 
 
 def order_tasks(tasks: Sequence[Task], mode: str = 'topological', custom: Sequence[str] | None = None) -> list[Task]:
