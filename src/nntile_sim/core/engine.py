@@ -11,6 +11,13 @@ from heapq import heappush, heappop
 from typing import Sequence
 from ..model import Task
 from ..chunks import Chunk, split_into_chunks
+from .scheduling.mrs import EXPECTED_RELEASE, Candidate, ideal_compute_boundaries, select_victim
+
+
+VICTIM_POLICIES = ("lru", "belady", EXPECTED_RELEASE)
+DEMAND_POLICIES = tuple(f"{victim}-demand" for victim in VICTIM_POLICIES)
+REACTIVE_POLICIES = tuple(f"{victim}-{h2d}" for victim in VICTIM_POLICIES for h2d in ("demand", "prefetch"))
+MRS_DEMAND = f"{EXPECTED_RELEASE}-demand"
 
 class SimulationError(RuntimeError):
     pass
@@ -28,13 +35,16 @@ class Config:
     prefetch_depth: int = 0
     chunk_sizes_by_handle: tuple[tuple[str, int], ...] | None = None
 
+    ready_prefetch: bool = False
+
     def __post_init__(self):
-        if self.memory_policy not in (
-            'lru-demand',
-            'legacy-baseline',
-            'belady-demand',
-        ):
+        if self.memory_policy not in (*DEMAND_POLICIES, 'legacy-baseline'):
             raise ValueError('Unknown memory policy')
+        if self.memory_policy == MRS_DEMAND:
+            if self.chunk_size_bytes is None and self.chunk_sizes_by_handle is None:
+                raise ValueError('MRS requires chunking')
+            if self.prefetch_depth:
+                raise ValueError('MRS supports dependency-ready Prefetch, not prefetch_depth')
         if self.capacity_bytes <= 0 or self.h2d_bytes_per_us <= 0 or self.d2h_bytes_per_us <= 0:
             raise ValueError('Capacity and bandwidths must be positive')
         if self.chunk_size_bytes is not None and self.chunk_size_bytes <= 0:
@@ -54,6 +64,8 @@ class Config:
                 seen.add(handle)
         if self.chunk_allocation not in ("fixed-slot", "exact-size"):
             raise ValueError("Unknown chunk allocation mode")
+        if self.ready_prefetch and (self.prefetch_depth or self.memory_policy == 'legacy-baseline'):
+            raise ValueError('Dependency-ready prefetch requires a reactive policy and prefetch_depth=0')
         if type(self.prefetch_depth) is not int or self.prefetch_depth < 0:
             raise ValueError("Prefetch depth must be a non-negative integer")
 
@@ -85,6 +97,8 @@ class SimulationResult:
     h2d_bytes: int
     d2h_bytes: int
     completed_jobs: int
+    prefetch_stats: dict[str, int] = field(default_factory=dict)
+    sorting_passes: tuple[str, ...] = ()
 
 
 def order_tasks(tasks: Sequence[Task], mode: str = 'topological', custom: Sequence[str] | None = None) -> list[Task]:
@@ -97,6 +111,18 @@ def order_tasks(tasks: Sequence[Task], mode: str = 'topological', custom: Sequen
         if custom is None or len(custom) != len(tasks) or set(custom) != set(by_id) or len(set(custom)) != len(custom):
             raise SimulationError('Custom order must contain each JobId exactly once')
         result = [by_id[j] for j in custom]
+    elif mode == 'submit-time':
+        dated = [t for t in tasks if t.submit_time is not None]
+        for t in dated:
+            if not t.submit_time.is_finite():
+                raise SimulationError(f'JobId {t.job_id}: invalid SubmitTime {t.submit_time}')
+        missing = []
+        if len(dated) != len(tasks):
+            missing = [t for t in order_tasks(tasks) if t.submit_time is None]
+        result = missing + sorted(dated, key=lambda t: (
+            t.submit_time, t.submit_order is None,
+            t.submit_order if t.submit_order is not None else 0, t.job_id,
+        ))
     elif mode == 'topological':
         # Stable lexicographical topological ordering using networkx.
         import networkx as nx
@@ -114,7 +140,16 @@ def order_tasks(tasks: Sequence[Task], mode: str = 'topological', custom: Sequen
         raise ValueError(f'Unknown compute order: {mode}')
     seen = set()
     for t in result:
-        if any(dep in by_id and dep not in seen for dep in t.depends_on):
+        for dep in t.depends_on:
+            if dep not in by_id or dep in seen:
+                continue
+            if mode == 'submit-time':
+                precursor = by_id[dep]
+                raise SimulationError(
+                    f'Submit Time order violates dependency: JobId {dep} '
+                    f'(SubmitTime={precursor.submit_time}) must precede JobId {t.job_id} '
+                    f'(SubmitTime={t.submit_time})'
+                )
             raise SimulationError(f'Order violates dependency of {t.job_id}')
         seen.add(t.job_id)
     return result
@@ -159,6 +194,22 @@ class Simulator:
                 for chunk in chunks_by_handle[handle]:
                     remaining[chunk.key] += 1
                     future_uses[chunk.key].append(task_idx)
+
+        if policy == MRS_DEMAND:
+            ideal = ideal_compute_boundaries(tasks)
+            reads = [{access.handle for access in {a.handle: a for a in task.accesses}.values()
+                      if access.reads_previous_value} for task in tasks]
+
+        def needs_writeback(key):
+            return key in dirty and remaining[key] > 0
+
+        def mrs_candidate(key):
+            nxt = future_uses[key][0] if future_uses[key] else None
+            return Candidate(key, allocation_bytes(key), chunks[key].size_bytes,
+                             ideal[last_touch.get(key, 0)], needs_writeback(key),
+                             nxt if nxt is not None else float("inf"),
+                             ideal[nxt] if nxt is not None else float("inf"),
+                             nxt is not None and key[0] in reads[nxt])
 
         # A handle's first access determines its initial CPU availability.
         first = {}
@@ -230,7 +281,11 @@ class Simulator:
                             f"No evictable data before task {task.job_id}"
                         )
 
-                    if policy == "belady-demand":
+                    if policy == MRS_DEMAND:
+                        victim = select_victim(map(mrs_candidate, candidates),
+                                               used + allocation_bytes(key) - cfg.capacity_bytes,
+                                               ideal[task_idx], cfg.h2d_bytes_per_us, cfg.d2h_bytes_per_us)
+                    elif policy == "belady-demand":
                         victim = max(
                             candidates,
                             key=lambda k: (
@@ -253,7 +308,7 @@ class Simulator:
 
                     victim_chunk = chunks[victim]
 
-                    if victim in dirty and remaining[victim] > 0:
+                    if needs_writeback(victim):
                         d2h_bytes += victim_chunk.size_bytes
 
                         start = now
@@ -648,6 +703,15 @@ class Simulator:
         )
 
     def run(self) -> SimulationResult:
+        if self.config.ready_prefetch:
+            from .ready_prefetch import schedule_ready_prefetch
+
+            chunks = None
+            if self.config.chunk_size_bytes is not None or self.config.chunk_sizes_by_handle is not None:
+                sizes = {a.handle: a.size_bytes for task in self.tasks for a in task.accesses}
+                chunks = self._build_chunks(sizes)
+            return schedule_ready_prefetch(self.tasks, self.config, chunks)
+
         if self.config.prefetch_depth > 0:
             if self.config.prefetch_depth != 1:
                 raise SimulationError(
@@ -659,7 +723,7 @@ class Simulator:
                 )
             return self._run_prefetch()
 
-        if self.config.memory_policy in ('lru-demand', 'belady-demand'):
+        if self.config.memory_policy in DEMAND_POLICIES:
             if self.config.chunk_size_bytes is not None or self.config.chunk_sizes_by_handle is not None:
                 return self._run_chunked_demand(self.config.memory_policy)
             return self._run_demand(self.config.memory_policy)

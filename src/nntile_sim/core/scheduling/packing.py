@@ -69,6 +69,11 @@ def pack(tasks, config, operations):
             lane_free[event.lane] = end
         shifted.append(replace(event, start_us=start, end_us=end))
 
+    return finish_schedule(shifted, reserved, payload, len(tasks), max(lane_free.values(), default=0.0))
+
+
+def finish_schedule(shifted, reserved, payload, jobs, makespan_us):
+    """Record reserved bytes and totals in chronological event order."""
     used = peak = 0
     events = []
     for event in sorted(shifted, key=event_order):
@@ -80,5 +85,4 @@ def pack(tasks, config, operations):
         events.append(replace(event, used_bytes_after=used))
     h2d = sum(payload[e.handle] for e in events if e.lane == "H2D")
     d2h = sum(payload[e.handle] for e in events if e.lane == "D2H")
-    return SimulationResult(events, max(lane_free.values(), default=0.0),
-                            peak, h2d, d2h, len(tasks))
+    return SimulationResult(events, makespan_us, peak, h2d, d2h, jobs)

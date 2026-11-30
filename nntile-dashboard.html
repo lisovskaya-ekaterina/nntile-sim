@@ -1,91 +1,439 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NNTile · Dashboard</title>
 <style>
-:root{font-family:system-ui,sans-serif;color:#19313b;background:#f7f8f5}*{box-sizing:border-box}body{margin:0}main{max-width:1400px;margin:auto;padding:28px 24px 70px}h1{font:700 clamp(32px,4vw,54px)/1.1 Georgia,serif;margin:6px 0}h2{font-size:20px;margin:0 0 14px}.muted{color:#667b7d}.panel{background:white;border:1px solid #dbe4df;border-radius:14px;padding:20px;margin-top:18px;box-shadow:0 3px 16px #1a35300a}.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:15px}label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:650}input,select,button{font:inherit}input[type=number],select{border:1px solid #c4d1cb;border-radius:8px;padding:10px;width:100%;background:white;color:inherit}.checks{display:flex;gap:22px;flex-wrap:wrap;margin:18px 0}.checks label{flex-direction:row;align-items:center;font-size:15px}.checks input{accent-color:#087d75;width:17px;height:17px}button{border:0;border-radius:9px;background:#087d75;color:white;padding:12px 22px;cursor:pointer;font-weight:700}button:disabled{opacity:.45;cursor:not-allowed}.status{margin-left:12px;font-size:14px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.card{border:1px solid #e0e9e5;border-radius:10px;padding:15px}.card strong{display:block;font-size:23px;font-variant-numeric:tabular-nums}.card small{color:#61777b}canvas{display:block;width:100%;height:260px;border:1px solid #e2e9e5;border-radius:8px;cursor:crosshair}.plotControls{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin:0 0 12px}.plotControls select{width:auto}.plotControls input[type=range]{width:200px}.detail{background:#eef5f1;border-radius:8px;padding:12px;min-height:46px;font-size:14px;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px;border-bottom:1px solid #e0e8e3;text-align:left}th{background:#eef5f1}.scroll{overflow:auto}#results{display:none}.error{color:#a72b23}header{border-top:5px solid #087d75;padding-top:16px}footer{margin-top:25px;font-size:13px;color:#71817c}
-summary{cursor:pointer;font-weight:650}details[open]>summary{margin-bottom:16px}details h3{font-size:16px;margin:18px 0 8px}</style></head><body><main><header><div class="muted">NNTile / GPU Memory Scheduling</div><h1>Интерактивная панель</h1><div class="muted">Запуск трасс · сравнение алгоритмов · анализ расписаний</div></header>
-<section class="panel"><h2>Параметры симуляции</h2><div class="controls">
-<label>Трасса<select id="trace"></select></label><label>Память GPU, МиБ<input id="capacity" type="number" min="0.001" step="any" value="768"></label><label>H2D, ГБ/с<input id="h2d" type="number" min="0.001" step="any" value="12"></label><label>D2H, ГБ/с<input id="d2h" type="number" min="0.001" step="any" value="12"></label><label>Чанк Global Planner, МиБ<input id="chunk" type="number" min="0.000001" step="any" value="0.75"></label><label>Порядок Compute<select id="order"><option value="topological">Топологический</option><option value="trace">Из трассы</option></select></label>
-</div><div class="checks"><label><input type="checkbox" name="policy" value="lru-demand" checked>LRU</label><label><input type="checkbox" name="policy" value="belady-demand" checked>Belady</label><label><input type="checkbox" name="policy" value="global-planner" checked>Global Planner</label></div><button id="run">Запустить выбранные алгоритмы</button><span id="status" class="status muted">Ожидание запуска</span></section>
-<div id="results"><section class="panel"><h2>Полное время выполнения</h2><div id="cards" class="cards"></div></section><section class="panel"><details><summary>Подробности по пересылкам и памяти</summary><h3>Трафик, пик памяти и перекрытие с вычислениями</h3><div class="scroll"><table><thead><tr><th>Алгоритм</th><th>H2D, МиБ</th><th>D2H, МиБ</th><th>Пик GPU, МиБ</th><th>Пересылки во время Compute, с</th></tr></thead><tbody id="metrics"></tbody></table></div>
+:root{font-family:system-ui,sans-serif;color:#19313b;background:#f7f8f5}*{box-sizing:border-box}body{margin:0}main{max-width:1400px;margin:auto;padding:28px 24px 70px}h1{font:700 clamp(32px,4vw,54px)/1.1 Georgia,serif;margin:6px 0}h2{font-size:20px;margin:0 0 14px}.muted{color:#667b7d}.panel{background:white;border:1px solid #dbe4df;border-radius:14px;padding:20px;margin-top:18px;box-shadow:0 3px 16px #1a35300a}.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:15px}label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:650}input,select,button{font:inherit}input[type=number],select{border:1px solid #c4d1cb;border-radius:8px;padding:10px;width:100%;background:white;color:inherit}button{border:0;border-radius:9px;background:#087d75;color:white;padding:12px 22px;cursor:pointer;font-weight:700}button:disabled{opacity:.45;cursor:not-allowed}.status{margin-left:12px;font-size:14px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.card{border:1px solid #e0e9e5;border-radius:10px;padding:15px}.card strong{display:block;font-size:23px;font-variant-numeric:tabular-nums}.card small{color:#61777b}canvas{display:block;width:100%;height:260px;border:1px solid #e2e9e5;border-radius:8px;cursor:crosshair}.plotControls{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin:0 0 12px}.plotControls select{width:auto}.plotControls input[type=range]{width:200px}.detail{background:#eef5f1;border-radius:8px;padding:12px;min-height:46px;font-size:14px;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px;border-bottom:1px solid #e0e8e3;text-align:left}th{background:#eef5f1}.scroll{overflow:auto}#results{display:none}.error{color:#a72b23}header{border-top:5px solid #087d75;padding-top:16px}footer{margin-top:25px;font-size:13px;color:#71817c}
+summary{cursor:pointer;font-weight:650}details[open]>summary{margin-bottom:16px}details h3{font-size:16px;margin:18px 0 8px}
+.overlap-row{display:grid;grid-template-columns:8em 1fr;align-items:center;gap:12px;margin:12px 0}
+.overlap-bar{display:flex;height:26px;overflow:hidden;border-radius:7px;background:#eef2f0}
+.overlap-dot{display:inline-block;width:.8em;height:.8em;border-radius:50%;margin-right:.6em}
+#overlapPanel table{margin-top:16px;font-variant-numeric:tabular-nums}
+#overlapPanel tbody th{background:white;font-weight:500}
+#overlapPanel td,#overlapPanel thead th:not(:first-child){text-align:right}
+
+.memory-legend{display:flex;gap:16px;flex-wrap:wrap;margin:10px 0}
+.memory-legend label{flex-direction:row;align-items:center}
+.memory-legend label::after{content:"";width:22px;border-top:3px solid var(--ink)}
+.memory-legend label:last-child::after{border-top-style:dashed}
+#memoryReadout{display:block;min-height:1.8em;margin:6px 0;color:#39525a;font-variant-numeric:tabular-nums}
+
+.sim-config{min-inline-size:0;margin:0;padding:0;border:0}
+.sim-builder{margin:22px 0 18px}
+.sim-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:12px;margin-top:12px}
+.sim-card{background:#f5f8f6;border:1px solid #dbe4df;border-radius:10px;padding:15px;min-width:0;display:flex;flex-direction:column;gap:10px}
+.sim-card h3{font-size:16px;margin:0 0 2px}
+.sim-card .sim-actions{margin-top:auto}
+.sim-actions{display:flex;gap:8px;flex-wrap:wrap;padding-top:4px}
+.sim-actions button{padding:7px 12px;background:white;color:#126661;border:1px solid #cddbd4;font-size:13px}
+.sim-actions button:hover:not(:disabled){background:#edf5f1}
+.sim-toolbar{margin-top:12px}
+.sim-card dl{margin:0;display:grid;gap:8px}
+.sim-card dt{font-size:13px;font-weight:650}
+.sim-card dd{margin:4px 0 0;font-size:14px}
+</style></head><body><main><header><div class="muted">NNTile / GPU Memory Scheduling</div><h1>Интерактивная панель</h1><div class="muted">Запуск трасс · сравнение алгоритмов · анализ расписаний</div></header>
+<section class="panel"><h2>Общие параметры</h2><fieldset class="sim-config" id="simulationConfig" aria-label="Параметры и список симуляций"><div class="controls">
+<label>Трасса<select id="trace"></select></label><label>Память GPU, МиБ<input id="capacity" type="number" min="0.001" step="any" value="768"></label><label>H2D, ГБ/с<input id="h2d" type="number" min="0.001" step="any" value="12"></label><label>D2H, ГБ/с<input id="d2h" type="number" min="0.001" step="any" value="12"></label><label>Размер чанка для всех симуляций, МиБ<input id="chunk" type="number" min="0.000001" step="any" value="0.75"></label><label>Порядок Compute<select id="order"><option value="topological">Topological (NetworkX)</option><option value="submit-time">Submit Time</option><option value="compare-orders">Сравнить Topological и Submit Time</option><option value="trace">Start Time (из трассы)</option></select></label>
+</div>
+<div class="sim-builder">
+<h2>Симуляции для сравнения</h2>
+<div id="simulations" class="sim-list"></div>
+<p id="simulationsEmpty" class="muted" hidden>Добавьте симуляцию, чтобы начать сравнение.</p>
+<div class="sim-actions sim-toolbar">
+<button type="button" id="addSimulation">Добавить симуляцию</button>
+<button type="button" id="addGlobalPlanner">Добавить Global Planner</button>
+</div>
+</div>
+</fieldset><button type="button" id="run" disabled>Запустить симуляции</button><p id="runHint" class="muted" hidden>Заполните параметры каждой карточки и проверьте совместимость стратегий.</p><span id="status" class="status muted" role="status">Ожидание запуска</span></section>
+<div id="results"><section class="panel"><h2>Полное время выполнения</h2><p id="resultOrder" class="muted"></p><div id="cards" class="cards"></div></section><section class="panel" id="overlapPanel" hidden><h2>Совместная работа Compute, H2D и D2H</h2>
+<p class="muted">Каждая полоса — 100% времени выполнения своего алгоритма. Цвет показывает, какие линии работали одновременно.</p>
+<div id="overlapBars" aria-hidden="true"></div><div class="scroll"><table aria-label="Доля времени в каждом состоянии"><thead id="overlapHead"></thead><tbody id="overlapRows"></tbody><tfoot id="overlapTotal"></tfoot></table></div></section><section class="panel"><details><summary>Подробности по пересылкам и памяти</summary><h3>Трафик, пик памяти и перекрытие с вычислениями</h3><div class="scroll"><table><thead><tr><th>Алгоритм</th><th>H2D, МиБ</th><th>D2H, МиБ</th><th>Операций H2D / D2H</th><th>Пик Reserved, МиБ</th><th>Пересылки во время Compute, с</th></tr></thead><tbody id="metrics"></tbody></table></div>
+<div id="prefetchDetails" hidden><h3>Предварительные загрузки</h3>
+<div class="scroll"><table><thead><tr><th>Алгоритм</th><th>Загружено</th><th>Использовано</th><th>Вытеснено до чтения</th><th>Загружено повторно</th><th>Δ H2D к Prefetch OFF, МиБ</th><th>Δ D2H к Prefetch OFF, МиБ</th></tr></thead><tbody id="prefetchRows"></tbody></table></div>
+<p class="muted">Количество и объём в МиБ. Повторная загрузка учитывается для той же версии после вытеснения. Δ показывается при наличии обоих прогонов одной политики.</p></div>
+<h3>Пересечения линий</h3>
+<div class="scroll"><table><thead><tr><th>Алгоритм</th><th>Compute ∩ H2D, с</th><th>Compute ∩ D2H, с</th><th>H2D ∩ D2H, с</th><th>Все три, с</th></tr></thead><tbody id="intersectionRows"></tbody></table></div>
+<p class="muted">В каждое попарное пересечение входит время совместной работы всех трёх линий.</p>
 <h3>Занятость каналов</h3>
 <div class="scroll"><table><thead><tr><th>Алгоритм</th><th>Канал</th><th>Занят, с</th><th>Доля от makespan</th><th>Весь простой, с</th><th>Паузы между операциями, с</th></tr></thead><tbody id="channelRows"></tbody></table></div>
 <p class="muted">Весь простой включает время до первой и после последней операции канала. Последний столбец показывает только паузы внутри этого интервала.</p>
 <h3>Пересылки во время простоя Compute</h3>
 <div class="scroll"><table><thead><tr><th>Алгоритм</th><th>Только H2D, с</th><th>Только D2H, с</th><th>Оба канала, с</th><th>Без пересылок, с</th></tr></thead><tbody id="pauseRows"></tbody></table></div>
 <p class="muted">Четыре значения в строке в сумме дают простой Compute. Они показывают, какие каналы работали во время паузы.</p></details></section>
-<section class="panel"><h2>Временная диаграмма</h2><div class="plotControls"><label>Алгоритм<select id="viewPolicy"></select></label><label>Масштаб<input type="range" id="zoom" min="0" max="100" value="0"></label><label>Положение<input type="range" id="pan" min="0" max="1000" value="0"></label><button id="reset" type="button">Весь граф</button></div><p class="muted" style="font-size:13px">Compute — синий, H2D — зелёный, D2H — оранжевый. Кликните по операции для подробностей. Масштаб и положение действуют на оба графика.</p><canvas id="timeline"></canvas><h2 style="margin-top:20px">Использование GPU-памяти</h2><canvas id="memory" style="height:200px"></canvas><h2 style="margin-top:20px">Выбранное событие</h2><div id="detail" class="detail">Нажмите на операцию на диаграмме.</div></section></div>
+<section class="panel"><h2>Временная диаграмма</h2><div class="plotControls"><label>Симуляция<select id="viewPolicy"></select></label><label>Масштаб<input type="range" id="zoom" min="0" max="100" value="0"></label><label>Положение<input type="range" id="pan" min="0" max="1000" value="0"></label><button id="reset" type="button">Весь граф</button></div><p class="muted" style="font-size:13px">Compute — синий, H2D — зелёный, D2H — оранжевый. Кликните по операции для подробностей. Масштаб и положение действуют на оба графика.</p><canvas id="timeline"></canvas><h2 style="margin-top:20px">Использование GPU-памяти</h2><div class="memory-legend" role="group" aria-label="Линии графика памяти">
+<label style="--ink:#344787"><input type="checkbox" id="showReserved" checked>Reserved · зарезервировано</label>
+<label style="--ink:#087d75"><input type="checkbox" id="showResident" checked>Resident · данные в GPU</label>
+<label style="--ink:#a85c15"><input type="checkbox" id="showCapacity" checked>Capacity · ёмкость GPU</label></div>
+<canvas id="memory" style="height:220px" aria-label="Зарезервированная и резидентная память, МиБ"></canvas>
+<output id="memoryReadout"></output>
+<div class="scroll"><table><thead><tr><th>Память</th><th>Пик, МиБ</th><th>Среднее за весь прогон, МиБ</th><th>В среднем от ёмкости GPU</th></tr></thead><tbody id="memoryStats"></tbody></table></div><h2 style="margin-top:20px">Выбранное событие</h2><div id="detail" class="detail">Нажмите на операцию на диаграмме.</div></section></div>
 <footer>Временные значения — микросекунды внутри симулятора. ГБ/с — десятичные; МиБ — двоичные. Данные генерируются локально.</footer></main>
 <script>
-const $=id=>document.getElementById(id), labels={'lru-demand':'LRU','belady-demand':'Belady','global-planner':'Global Planner'}, MIB=1048576;
+const $ = id => document.getElementById(id);
+const MIB = 1048576;
+const fields = {
+  h2d: {label:'Загрузка H2D', values:{
+    demand:'По требованию',
+    prefetch:'По требованию + Prefetch для открытых задач',
+    planned:'По плану',
+  }},
+  h2d_plan_order: {label:'Формирование запросов H2D', values:{
+    consumer:'В порядке потребления',
+    backward:'Обратный проход от потребителя',
+  }},
+  victim: {label:'Выбор жертвы', values:{lru:'LRU',belady:'Belady','expected-release':'MRS — по ожидаемому освобождению памяти'}},
+  d2h: {label:'Выгрузка D2H', values:{evict:'При вытеснении',lrp:'По плану (LRP)'}},
+  sorting: {label:'Сортировка передач', values:{off:'OFF',on:'ON'}},
+};
+const simulations = [];
+let nextSimulationId = 1;
+
+const orderLabels = {topological:'Topological (NetworkX)', 'submit-time':'Submit Time', trace:'Start Time'};
+
+function simulationName({id, simulationId, configuration, compareOrders, compute_order}) {
+  const {kind, h2d, h2d_plan_order, victim, d2h, sorting} = configuration;
+  let title = `Симуляция ${simulationId ?? id}`;
+  if (kind === 'global-planner') title += ' · Global Planner';
+  else if (victim && h2d && d2h) {
+    const sortingName = d2h === 'lrp' && sorting ? 'Sorting ' + fields.sorting.values[sorting] : '';
+    const planName = h2d === 'planned' ? fields.h2d_plan_order.values[h2d_plan_order] : '';
+    title += ' · ' + [fields.victim.values[victim], fields.h2d.values[h2d], planName, fields.d2h.values[d2h], sortingName]
+      .filter(Boolean).join(' · ');
+  }
+  return compareOrders ? `${title} · ${orderLabels[compute_order]}` : title;
+}
+
+function visibleFields(configuration) {
+  return Object.keys(fields).filter(key =>
+    (key !== 'sorting' || configuration.d2h === 'lrp') &&
+    (key !== 'h2d_plan_order' || configuration.h2d === 'planned'));
+}
+
+function canRun() {
+  return simulations.length > 0 && simulations.every(({configuration}) =>
+    configuration.kind === 'global-planner' ||
+    visibleFields(configuration).every(key => configuration[key]));
+}
+
+function renderSimulations() {
+  $('simulations').innerHTML = simulations.map(simulation => {
+    const {id, configuration} = simulation;
+    const rules = configuration.kind === 'global-planner' ? '' : visibleFields(configuration).map(key => {
+      const field = fields[key];
+      const options = Object.entries(field.values)
+        .map(([value, label]) => `<option value="${value}"${value === configuration[key] ? ' selected' : ''}>${label}</option>`)
+        .join('');
+      return `<label>${field.label}<select data-field="${key}" required>
+        <option value="">Выбрать</option>${options}</select></label>`;
+    }).join('');
+    return `<article class="sim-card" data-id="${id}" aria-labelledby="sim-title-${id}">
+      <h3 id="sim-title-${id}">${simulationName(simulation)}</h3>
+      ${rules}
+      <div class="sim-actions">
+        <button type="button" data-action="duplicate" aria-label="Дублировать симуляцию ${id}">Дублировать</button>
+        <button type="button" data-action="remove" aria-label="Удалить симуляцию ${id}">Удалить</button>
+      </div>
+    </article>`;
+  }).join('');
+  $('simulationsEmpty').hidden = simulations.length > 0;
+  $('run').disabled = !canRun();
+  $('runHint').hidden = !simulations.length || canRun();
+}
+
+$('simulations').addEventListener('change', event => {
+  const field = event.target.dataset.field;
+  if (!field) return;
+  const id = Number(event.target.closest('[data-id]').dataset.id);
+  const simulation = simulations.find(item => item.id === id);
+  simulation.configuration[field] = event.target.value;
+  renderSimulations();
+  $('simulations').querySelector(`[data-id="${id}"] [data-field="${field}"]`).focus();
+});
+
+$('simulations').addEventListener('click', event => {
+  const button = event.target.closest('button[data-action]');
+  if (!button) return;
+  const id = Number(button.closest('[data-id]').dataset.id);
+  const index = simulations.findIndex(item => item.id === id);
+  if (button.dataset.action === 'duplicate') {
+    const duplicate = {id:nextSimulationId++, configuration:{...simulations[index].configuration}};
+    simulations.splice(index + 1, 0, duplicate);
+    renderSimulations();
+    $('simulations').querySelector(`[data-id="${duplicate.id}"] select, [data-id="${duplicate.id}"] button`).focus();
+  } else {
+    simulations.splice(index, 1);
+    renderSimulations();
+    const next = simulations[index] || simulations[index - 1];
+    if (next) $('simulations').querySelector(`[data-id="${next.id}"] button[data-action="remove"]`).focus();
+    else $('addSimulation').focus();
+  }
+});
+
+function addSimulation(kind) {
+  const id = nextSimulationId++;
+  const configuration = kind === 'strategies' ? {kind, h2d_plan_order:'consumer'} : {kind};
+  simulations.push({id, configuration});
+  renderSimulations();
+  $('simulations').querySelector(`[data-id="${id}"] select, [data-id="${id}"] button`).focus();
+}
+$('addSimulation').onclick = () => addSimulation('strategies');
+$('addGlobalPlanner').onclick = () => addSimulation('global-planner');
+renderSimulations();
 let dataset=null, current=null, hitboxes=[];
 function num(n,d=3){return Number(n).toLocaleString('ru-RU',{maximumFractionDigits:d})}
 function escapeHTML(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function view(){const r=dataset?.results.find(r=>r.policy===$('viewPolicy').value);return r?.status==='ok'?r:null}
+function view(){const r=dataset?.results.find(r=>String(r.id)===$('viewPolicy').value);return r?.status==='ok'?r:null}
 function windowRange(){let duration=current?.makespan_us||1;let z=+$('zoom').value;let fraction=Math.pow(10,-z/50);let span=Math.max(duration*fraction,Math.min(duration,1e-9));let start=(duration-span)*(+$('pan').value/1000);return [start,start+span]}
 function setupCanvas(canvas){let w=canvas.clientWidth,h=canvas.clientHeight,dpr=window.devicePixelRatio||1;canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);let ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);return {ctx,w,h}}
 function axes(ctx,w,h,start,end,left,bottom){ctx.strokeStyle='#e5ece8';ctx.fillStyle='#607477';ctx.font='12px system-ui';for(let i=0;i<=5;i++){let x=left+(w-left-12)*i/5;ctx.beginPath();ctx.moveTo(x,10);ctx.lineTo(x,h-bottom);ctx.stroke();ctx.fillText(num((start+(end-start)*i/5)/1e6,4)+' с',Math.min(x,w-80),h-7)}}
 function drawTimeline(){if(!current)return;let {ctx,w,h}=setupCanvas($('timeline'));let [a,b]=windowRange(),left=76,right=w-12,lanes=['Compute','H2D','D2H'];hitboxes=[];ctx.clearRect(0,0,w,h);axes(ctx,w,h,a,b,left,28);const colors={Compute:'#305d85',H2D:'#087d75',D2H:'#c27632'};lanes.forEach((lane,i)=>{let y=42+i*66;ctx.fillStyle='#607477';ctx.font='13px system-ui';ctx.fillText(lane,8,y+16);ctx.fillStyle='#f0f4f1';ctx.fillRect(left,y,right-left,29)});
 // Render only events intersecting the visible interval, with a cap for responsiveness.
 let count=0;for(let e of current.events){if(!lanes.includes(e.lane)||e.end_us<a||e.start_us>b)continue;let i=lanes.indexOf(e.lane),y=42+i*66;let x1=left+(Math.max(a,e.start_us)-a)/(b-a)*(right-left),x2=left+(Math.min(b,e.end_us)-a)/(b-a)*(right-left);if(x2-x1<.4)x2=x1+.4;ctx.fillStyle=colors[e.lane];ctx.fillRect(x1,y,Math.max(.4,x2-x1),29);if(x2-x1>32){ctx.fillStyle='white';ctx.font='11px system-ui';ctx.fillText(String(e.job_id??e.handle??e.action).slice(0,12),x1+4,y+18)}hitboxes.push({x1,x2,y1:y,y2:y+29,e});if(++count>60000)break;}}
-function drawMemory(){if(!current)return;let {ctx,w,h}=setupCanvas($('memory'));let [a,b]=windowRange(),left=76,right=w-12,top=12,bottom=h-28,cap=dataset.capacity_mib*MIB;ctx.clearRect(0,0,w,h);axes(ctx,w,h,a,b,left,28);ctx.fillStyle='#607477';ctx.font='12px system-ui';ctx.fillText(num(dataset.capacity_mib)+' МиБ',3,8,22);ctx.fillText('0',42,bottom);ctx.strokeStyle='#d7e4dc';ctx.beginPath();ctx.moveTo(left,top);ctx.lineTo(right,top);ctx.stroke();let events=current.memoryEvents;if(!events)return;let lo=0,hi=events.length;while(lo<hi){let mid=(lo+hi)>>1;if(events[mid].start_us<a)lo=mid+1;else hi=mid}let last=lo>0?events[lo-1].used_bytes_after:0;ctx.strokeStyle='#087d75';ctx.lineWidth=2;ctx.beginPath();let x=left,y=bottom-(last/cap)*(bottom-top);ctx.moveTo(x,y);for(let i=lo;i<events.length;i++){let e=events[i];if(e.start_us>b)break;x=left+(e.start_us-a)/(b-a)*(right-left);ctx.lineTo(x,y);y=bottom-(e.used_bytes_after/cap)*(bottom-top);ctx.lineTo(x,y)}ctx.lineTo(right,y);ctx.stroke()}
+// Last observation at or before time. Every profile starts at t = 0.
+function memoryIndex(points, time) {
+  let left = 0, right = points.length;
+  while (left + 1 < right) {
+    const mid = Math.floor((left + right) / 2);
+    if (points[mid][0] <= time) left = mid;
+    else right = mid;
+  }
+  return left;
+}
+
+function drawMemory() {
+  if (!current) return;
+  const {ctx,w,h} = setupCanvas($('memory'));
+  const [start,end] = windowRange();
+  const left = 76, right = w-12, top = 14, bottom = h-28;
+  const {points,capacity_bytes:capacity,summary} = current.memory;
+  const x = time => left + (right-left)*(time-start)/(end-start);
+  const y = bytes => bottom - (bottom-top)*bytes/capacity;
+  ctx.clearRect(0,0,w,h);
+  axes(ctx,w,h,start,end,left,28);
+  ctx.fillStyle = '#607477';
+  ctx.fillText(num(capacity/MIB)+' МиБ',3,top+4);
+  ctx.fillText('0',42,bottom);
+  const first = memoryIndex(points,start);
+  for (const [toggle,column,color] of [['showReserved',1,'#344787'],['showResident',2,'#087d75']]) {
+    if (!$(toggle).checked) continue;
+    ctx.beginPath();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = column === 1 ? 4 : 2;
+    let height = y(points[first][column]);
+    ctx.moveTo(left,height);
+    for (let i=first+1; i<points.length && points[i][0]<=end; i++) {
+      const position = x(points[i][0]);
+      ctx.lineTo(position,height);
+      height = y(points[i][column]);
+      ctx.lineTo(position,height);
+    }
+    ctx.lineTo(right,height);
+    ctx.stroke();
+  }
+  if ($('showCapacity').checked) {
+    ctx.beginPath();
+    ctx.strokeStyle = '#a85c15';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6,4]);
+    ctx.moveTo(left,top);
+    ctx.lineTo(right,top);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  $('memoryReadout').textContent = '';
+  $('memoryStats').innerHTML = Object.entries(summary).map(([key,stats]) =>
+    `<tr><th scope="row">${key === 'reserved' ? 'Reserved' : 'Resident'}</th><td>${num(stats.peak_bytes/MIB)}</td><td>${stats.mean_bytes === null ? '—' : num(stats.mean_bytes/MIB)}</td><td>${stats.mean_pct === null ? '—' : num(stats.mean_pct,2)+'%'}</td></tr>`
+  ).join('');
+}
+for (const id of ['showReserved','showResident','showCapacity']) $(id).addEventListener('change',drawMemory);
+$('memory').addEventListener('pointermove', event => {
+  if (!current) return;
+  const rect = event.currentTarget.getBoundingClientRect();
+  const relative = (event.clientX-rect.left-76)/(rect.width-88);
+  if (relative<0 || relative>1) { $('memoryReadout').textContent=''; return; }
+  const [start,end] = windowRange();
+  const time = start+relative*(end-start);
+  const points = current.memory.points;
+  const [,reserved,resident] = points[memoryIndex(points,time)];
+  $('memoryReadout').textContent = `${num(time/1e6,6)} с · Reserved ${num(reserved/MIB)} МиБ · Resident ${num(resident/MIB)} МиБ`;
+});
+$('memory').addEventListener('pointerleave', () => { $('memoryReadout').textContent=''; });
 function render(){current=view();if(!current)return;drawTimeline();drawMemory()}
 $('timeline').addEventListener('click',ev=>{let rect=$('timeline').getBoundingClientRect(),x=ev.clientX-rect.left,y=ev.clientY-rect.top;let box=hitboxes.slice().reverse().find(b=>x>=b.x1&&x<=b.x2&&y>=b.y1&&y<=b.y2);if(!box)return;let e=box.e;$('detail').innerHTML=`<b>${escapeHTML(e.lane)} · ${escapeHTML(e.action)}</b> · ${escapeHTML(e.handle||e.job_id||'—')}<br>Начало: ${num(e.start_us,5)} мкс · Конец: ${num(e.end_us,5)} мкс · Длительность: ${num(e.end_us-e.start_us,5)} мкс · Память после события: ${num(e.used_bytes_after/MIB)} МиБ`});
 for(let id of ['zoom','pan','viewPolicy'])$(id).addEventListener('input',render);$('reset').onclick=()=>{$('zoom').value=0;$('pan').value=0;render()};window.addEventListener('resize',render);
-function channelStats(events, duration) {
-  const lanes = ['Compute', 'H2D', 'D2H'];
-  const points = [];
-  const first = [duration, duration, duration];
-  const last = [0, 0, 0];
-  for (const e of events) {
-    const lane = lanes.indexOf(e.lane);
-    const start = Math.max(0, e.start_us);
-    const end = Math.min(duration, e.end_us);
-    if (lane < 0 || !(end > start)) continue;
-    points.push([start, lane, 1], [end, lane, -1]);
-    first[lane] = Math.min(first[lane], start);
-    last[lane] = Math.max(last[lane], end);
+const overlapStates = [
+  ['idle', 'Полный простой', '#9ca3af'],
+  ['compute_only', 'Только Compute', '#3b82f6'],
+  ['h2d_only', 'Только H2D', '#0d9488'],
+  ['d2h_only', 'Только D2H', '#d97706'],
+  ['compute_h2d_only', 'Только Compute + H2D', '#8b5cf6'],
+  ['compute_d2h_only', 'Только Compute + D2H', '#64748b'],
+  ['h2d_d2h_only', 'Только H2D + D2H', '#db2777'],
+  ['all_three', 'Все три линии', '#16a34a'],
+];
+
+function renderOverlap(runs) {
+  $('overlapPanel').hidden = !runs.length;
+  function percent(value) {
+    if (value === null) return '—';
+    if (value > 0 && value < 0.01) return '&lt;0,01%';
+    return num(value, 2) + '%';
   }
-  points.sort((a, b) => a[0] - b[0]);
-  const active = [0, 0, 0];
-  const spans = Array(8).fill(0);
-  let previous = 0;
-  for (const [time, lane, delta] of points) {
-    const mask = Number(active[0] > 0) + 2 * Number(active[1] > 0) + 4 * Number(active[2] > 0);
-    spans[mask] += time - previous;
-    active[lane] += delta;
-    previous = time;
-  }
-  spans[0] += duration - previous;
-  const channels = lanes.map((name, index) => {
-    const bit = 1 << index;
-    const busy = spans.reduce((sum, t, mask) => sum + ((mask & bit) ? t : 0), 0);
-    const internalIdle = Math.max(0, last[index] - first[index] - busy);
-    return {name, busy, internalIdle};
+  $('overlapBars').innerHTML = runs.map(({name, shares}) => {
+    const segments = overlapStates.map(([mask, label, color]) => {
+      const value = shares[mask];
+      return value > 0 ? `<span style="width:${value}%;background:${color}" title="${label} · ${percent(value)}"></span>` : '';
+    }).join('');
+    return `<div class="overlap-row"><strong>${name}</strong><div class="overlap-bar">${segments}</div></div>`;
+  }).join('');
+  $('overlapHead').innerHTML = '<tr><th scope="col">Состояние</th>' +
+    runs.map(run => `<th scope="col">${run.name}</th>`).join('') + '</tr>';
+  $('overlapRows').innerHTML = overlapStates.map(([mask, label, color]) => {
+    const values = runs.map(run => `<td>${percent(run.shares[mask])}</td>`).join('');
+    return `<tr><th scope="row"><span class="overlap-dot" style="background:${color}"></span>${label}</th>${values}</tr>`;
+  }).join('');
+  $('overlapTotal').innerHTML = '<tr><th scope="row">Итого</th>' +
+    runs.map(run => `<td>${run.shares.idle === null ? '—' : '100%'}</td>`).join('') + '</tr>';
+}
+
+function renderPrefetch(results) {
+  const byPolicy = new Map(results.map(result => [`${result.compute_order}:${result.policy}`, result]));
+  const rows = results.filter(result => result.configuration.h2d === 'prefetch' && result.configuration.d2h === 'evict').map(result => {
+    const off = byPolicy.get(`${result.compute_order}:${result.policy.replace('-prefetch', '-demand')}`);
+    const stats = result.prefetch_stats;
+    const values = ['loaded','used','evicted_unused','reload'].map(key =>
+      `${num(stats['prefetch_'+key+'_count'],0)} · ${num(stats['prefetch_'+key+'_bytes']/MIB,3)} МиБ`);
+    for (const key of ['h2d_bytes','d2h_bytes']) {
+      const delta = off ? (result[key]-off[key])/MIB : null;
+      values.push(delta === null ? '—' : (delta > 0 ? '+' : '')+num(delta,3));
+    }
+    return `<tr><th scope="row">${simulationName(result)}</th>${values.map(value => `<td>${value}</td>`).join('')}</tr>`;
   });
-  return {channels, spans};
+  $('prefetchDetails').hidden = !rows.length;
+  $('prefetchRows').innerHTML = rows.join('');
 }
 
 function renderChannels(results) {
+  const runs = [];
   const seconds = t => num(t / 1e6, 6);
   const rows = [];
   const pauses = [];
   const traffic = [];
   for (const result of results) {
-    const name = labels[result.policy];
+    const name = simulationName(result);
     const duration = result.makespan_us;
-    const {channels, spans} = channelStats(result.events, duration);
-    traffic.push(`<tr><td>${name}</td><td>${num(result.h2d_bytes/MIB,2)}</td><td>${num(result.d2h_bytes/MIB,2)}</td><td>${num(result.peak_bytes/MIB,2)}</td><td>${seconds(spans[3] + spans[5] + spans[7])}</td></tr>`);
-    for (const channel of channels) {
-      const utilization = duration > 0 ? num(100 * channel.busy / duration, 2) + '%' : '—';
-      rows.push(`<tr><td>${name}</td><td>${channel.name}</td><td>${seconds(channel.busy)}</td><td>${utilization}</td><td>${seconds(Math.max(0, duration - channel.busy))}</td><td>${seconds(channel.internalIdle)}</td></tr>`);
+    const spans = result.state_us;
+    runs.push({name, shares: Object.fromEntries(Object.entries(spans).map(([key, time]) => [key, duration > 0 ? 100 * time / duration : null]))});
+    traffic.push(`<tr><td>${name}</td><td>${num(result.h2d_bytes/MIB,2)}</td><td>${num(result.d2h_bytes/MIB,2)}</td><td>${num(result.h2d_count,0)} / ${num(result.d2h_count,0)}</td><td>${num(result.peak_bytes/MIB,2)}</td><td>${seconds(spans.compute_h2d_only + spans.compute_d2h_only + spans.all_three)}</td></tr>`);
+    for (const [lane, busy] of Object.entries(result.busy_us)) {
+      const utilization = duration > 0 ? num(100 * busy / duration, 2) + '%' : '—';
+      rows.push(`<tr><td>${name}</td><td>${lane}</td><td>${seconds(busy)}</td><td>${utilization}</td><td>${seconds(Math.max(0, duration - busy))}</td><td>${seconds(result.internal_idle_us[lane])}</td></tr>`);
     }
-    pauses.push(`<tr><td>${name}</td>${[2, 4, 6, 0].map(mask => '<td>' + seconds(spans[mask]) + '</td>').join('')}</tr>`);
+    pauses.push(`<tr><td>${name}</td>${['h2d_only', 'd2h_only', 'h2d_d2h_only', 'idle'].map(mask => '<td>' + seconds(spans[mask]) + '</td>').join('')}</tr>`);
   }
+  renderOverlap(runs);
   $('metrics').innerHTML = traffic.join('');
+  $('intersectionRows').innerHTML = results.map(result => {
+    const values = ['compute_h2d','compute_d2h','h2d_d2h','all_three']
+      .map(key => `<td>${seconds(result.overlap_us[key])}</td>`).join('');
+    return `<tr><th scope="row">${simulationName(result)}</th>${values}</tr>`;
+  }).join('');
+  renderPrefetch(results);
   $('channelRows').innerHTML = rows.join('');
   $('pauseRows').innerHTML = pauses.join('');
 }
 
 async function init(){try{let res=await fetch('/api/traces');if(!res.ok)throw Error('Сервер недоступен');let data=await res.json();$('trace').innerHTML=data.traces.map(t=>`<option value="${escapeHTML(t)}">${escapeHTML(t)}</option>`).join('');if(!data.traces.length)$('status').textContent='Нет .rec файлов в examples/'}catch(e){$('status').textContent=e.message+' — откройте страницу через dashboard_server.py'}}
-$('run').onclick=async()=>{let policies=[...document.querySelectorAll('[name=policy]:checked')].map(e=>e.value);if(!policies.length){$('status').textContent='Отметьте хотя бы один алгоритм';return}let body={trace:$('trace').value,policies,capacity_mib:+$('capacity').value,h2d_gbps:+$('h2d').value,d2h_gbps:+$('d2h').value,chunk_mib:+$('chunk').value,compute_order:$('order').value};$('run').disabled=true;$('status').textContent='Выполняется симуляция…';try{let response=await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let data=await response.json();if(!response.ok)throw Error(data.error||'Ошибка сервера');dataset=data;let good=data.results.filter(r=>r.status==='ok');$('cards').innerHTML=data.results.map(r=>`<div class="card"><small>${escapeHTML(labels[r.policy])}</small>${r.status==='ok'?`<strong>${num(r.makespan_us/1e6,6)} с</strong><small>Простой Compute: ${num(r.compute_idle_us/1e6,6)} с</small>${r.validation==='passed'?'<small> · Расписание проверено</small>':''}`:`<div class="error">${escapeHTML(r.error)}</div>`}</div>`).join('');renderChannels(good);for(let r of good){r.memoryEvents=r.events.filter(e=>e.action==='LOAD'||e.action==='ALLOC'||e.action==='DROP').sort((a,b)=>a.start_us-b.start_us)}$('viewPolicy').innerHTML=good.map(r=>`<option value="${r.policy}">${labels[r.policy]}</option>`).join('');$('results').style.display='block';$('zoom').value=0;$('pan').value=0;$('status').textContent=`Готово: ${num(data.tasks,0)} задач, ${good.length} алгоритмов`;if(good.length)render()}catch(e){$('status').innerHTML=`<span class="error">${escapeHTML(e.message)}</span>`}finally{$('run').disabled=false}};
+$('run').onclick = async () => {
+  if (!canRun()) return;
+  const configurations = [];
+  const indices = new Map();
+  const requested = simulations.map(({id, configuration}) => {
+    const options = {kind:configuration.kind};
+    if (configuration.kind === 'strategies') {
+      for (const key of visibleFields(configuration)) options[key] = configuration[key];
+    }
+    const signature = JSON.stringify(options);
+    if (!indices.has(signature)) {
+      indices.set(signature, configurations.length);
+      configurations.push(options);
+    }
+    return {id, configuration:options, resultIndex:indices.get(signature)};
+  });
+  const body = {
+    trace:$('trace').value,
+    configurations,
+    capacity_mib:+$('capacity').value,
+    h2d_gbps:+$('h2d').value,
+    d2h_gbps:+$('d2h').value,
+    chunk_mib:+$('chunk').value,
+    compute_order:$('order').value,
+  };
+  $('simulationConfig').disabled = true;
+  $('run').disabled = true;
+  $('status').textContent = 'Выполняются симуляции…';
+  try {
+    const compareOrders = body.compute_order === 'compare-orders';
+    const orders = compareOrders ? ['topological', 'submit-time'] : [body.compute_order];
+    const results = [];
+    let data;
+    for (const [index, order] of orders.entries()) {
+      if (compareOrders) $('status').textContent = `Выполняются симуляции · ${index+1}/2 · ${orderLabels[order]}`;
+      const response = await fetch('/api/run', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...body, compute_order:order}),
+      });
+      data = await response.json();
+      if (!response.ok) {
+        // Older servers report unknown policies as an empty selection.
+        if (response.status === 400 && data.error === 'Выберите хотя бы один алгоритм') {
+          throw Error('Сервер отклонил выбранные режимы. Обновите файлы проекта и перезапустите python dashboard_server.py.');
+        }
+        throw Error(data.error || 'Ошибка сервера');
+      }
+
+      if (data.results.length !== configurations.length) throw Error('Сервер вернул неполный список результатов');
+      for (const simulation of requested) {
+        results.push({
+          ...data.results[simulation.resultIndex], ...simulation,
+          id:compareOrders ? `${simulation.id}-${order}` : simulation.id,
+          simulationId:simulation.id,
+          compute_order:data.compute_order || order, compareOrders,
+        });
+      }
+    }
+    const orderTitle = orders.map(order => orderLabels[order]).join(' / ');
+    const prefix = orders.includes('submit-time') && data.missing_submit_time
+      ? ` · задач без SubmitTime в начале: ${num(data.missing_submit_time,0)}` : '';
+    const chunkLabel = Number.isFinite(data.chunk_mib) ? ` · Размер чанка: ${num(data.chunk_mib,6)} МиБ` : '';
+    $('resultOrder').textContent = `Порядок Compute: ${orderTitle}${prefix}${chunkLabel}`;
+    dataset = {...data, results};
+    const good = dataset.results.filter(result => result.status === 'ok');
+    $('cards').innerHTML = dataset.results.map(result => {
+      const values = result.status === 'ok'
+        ? `<strong>${num(result.makespan_us/1e6,6)} с</strong>
+           <small>Расчёт расписания: ${num(result.planner_time_s,4)} с</small><br>
+           <small>Простой Compute: ${num(result.compute_idle_us/1e6,6)} с</small>
+           ${result.validation === 'passed' ? '<small> · Расписание проверено</small>' : ''}`
+        : `<div class="error">${escapeHTML(result.error)}</div>`;
+      return `<div class="card"><small>${simulationName(result)}</small>${values}</div>`;
+    }).join('');
+    renderChannels(good);
+    $('viewPolicy').innerHTML = good.map(result =>
+      `<option value="${result.id}">${simulationName(result)}</option>`).join('');
+    $('results').style.display = 'block';
+    $('zoom').value = 0;
+    $('pan').value = 0;
+    $('status').textContent = `Задач: ${num(data.tasks,0)} · успешных симуляций: ${good.length} из ${results.length}`;
+    current = view();
+    $('memory').closest('section').hidden = !current;
+    if (current) {
+      $('detail').textContent = 'Нажмите на операцию на диаграмме.';
+      render();
+    }
+  } catch (error) {
+    $('status').innerHTML = `<span class="error">${escapeHTML(error.message)}</span>`;
+  } finally {
+    $('simulationConfig').disabled = false;
+    $('run').disabled = !canRun();
+  }
+};
 init();
 </script></body></html>

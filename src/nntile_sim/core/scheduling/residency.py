@@ -5,6 +5,8 @@ from math import inf
 
 from ...chunks import split_into_chunks
 from ..engine import Event, SimulationError, order_tasks
+from .h2d_requests import backward_from_consumers, consumer_order
+from .mrs import EXPECTED_RELEASE, Candidate, select_victim
 from .packing import pack
 
 
@@ -14,7 +16,8 @@ def schedule(tasks, config):
 
 def plan(tasks, config, *, prefer_clean=False, reverse_loads=False, skip_overwritten=False,
          demand_order=False, release_dead=False, spill_idle=False,
-         large_first=False, split_after=None, prefetch_next=False, fastest_release=False):
+         large_first=False, split_after=None, prefetch_next=False, fastest_release=False,
+         victim_policy=None, execute=None, on_eviction=None):
     if config.chunk_allocation != "fixed-slot":
         raise SimulationError("V6 requires fixed-slot allocation")
     tasks = order_tasks(tasks, config.compute_order, config.custom_order)
@@ -47,27 +50,17 @@ def plan(tasks, config, *, prefer_clean=False, reverse_loads=False, skip_overwri
     if overrides.keys() - chunks.keys():
         raise SimulationError("Chunk size override for unknown handle")
     info = {c.key: c for group in chunks.values() for c in group}
-    # Budget the serial H2D lane backwards from each consumer. A request
-    # for a cached chunk will be cancelled during the residency pass.
-    requests = []
-    lane_start = inf
-    for i in reversed(range(len(tasks))):
-        requests.append((starts[i], 1, i, None))
-        if demand_order:
-            continue
-        inputs = list(accesses[i].items())
-        if large_first:
-            inputs.sort(key=lambda item: -info[item[0]].size_bytes)
-        if not reverse_loads:
-            inputs.reverse()
-        for key, (reads, _) in inputs:
-            if reads:
-                lane_start = min(lane_start, starts[i]) - info[key].size_bytes / config.h2d_bytes_per_us
-                requests.append((lane_start, 0, i, key))
+    if demand_order:
+        requests = consumer_order(starts)
+    else:
+        requests = backward_from_consumers(starts, accesses, info, config.h2d_bytes_per_us,
+                                           reverse_loads=reverse_loads, large_first=large_first)
 
+    rank_by_release = fastest_release or victim_policy == EXPECTED_RELEASE
     gpu = set()
     dirty = set()
     last_end = defaultdict(float)
+    last_used = defaultdict(lambda: -1)
     next_index = {k: uses[0] for k, uses in occurrences.items()}
     operations = []
     used = 0
@@ -88,7 +81,13 @@ def plan(tasks, config, *, prefer_clean=False, reverse_loads=False, skip_overwri
         dirty.discard(key)
         used -= info[key].reserved_bytes
 
-    def acquire(key, reads, deadline, protected):
+    def describe_candidate(key):
+        nxt = next_index[key]
+        return Candidate(key, info[key].reserved_bytes, info[key].size_bytes, last_end[key],
+                         needs_writeback(key), nxt, starts[nxt] if nxt != inf else inf,
+                         nxt != inf and accesses[nxt][key][0])
+
+    def acquire(key, reads, deadline, protected, job_id):
         nonlocal used
         if key in gpu:
             return
@@ -96,20 +95,27 @@ def plan(tasks, config, *, prefer_clean=False, reverse_loads=False, skip_overwri
             def rank(k):
                 writeback = needs_writeback(k)
                 ready = last_end[k] + (info[k].size_bytes / config.d2h_bytes_per_us if writeback else 0)
-                if fastest_release:
-                    deficit = used + info[key].reserved_bytes - config.capacity_bytes
-                    nxt = next_index[k]
-                    return_cost = (info[k].size_bytes / config.h2d_bytes_per_us
-                                   if nxt != inf and accesses[nxt][k][0] else 0.0)
-                    slack = starts[nxt] - deadline - return_cost if nxt != inf else inf
-                    return info[k].reserved_bytes >= deficit, -ready, slack, nxt, k
                 if prefer_clean:
                     return ready <= deadline, not writeback, next_index[k], k
                 return ready <= deadline, next_index[k], not writeback, k
 
-            victim = max((k for k in gpu if k not in protected), key=rank, default=None)
+            deficit = used + info[key].reserved_bytes - config.capacity_bytes
+            if victim_policy == "lru":
+                victim = min(gpu.difference(protected),
+                             key=lambda k: (last_used[k], info[k].size_bytes, k), default=None)
+            elif victim_policy == "belady":
+                victim = max(gpu.difference(protected),
+                             key=lambda k: (next_index[k], -info[k].size_bytes, k), default=None)
+            elif rank_by_release:
+                victim = select_victim((describe_candidate(k) for k in gpu if k not in protected),
+                                       deficit, deadline, config.h2d_bytes_per_us, config.d2h_bytes_per_us)
+            else:
+                victim = max((k for k in gpu if k not in protected), key=rank, default=None)
             if victim is None:
                 raise SimulationError("Task working set exceeds capacity")
+            if on_eviction is not None:
+                on_eviction(job_id, key, deficit, deadline, describe_candidate(victim),
+                            victim in dirty, last_used[victim])
             evict(victim)
         if reads:
             emit(key, 'H2D', 'LOAD', info[key].size_bytes / config.h2d_bytes_per_us)
@@ -118,11 +124,11 @@ def plan(tasks, config, *, prefer_clean=False, reverse_loads=False, skip_overwri
         gpu.add(key)
         used += info[key].reserved_bytes
 
-    for deadline, _, i, requested in sorted(requests):
+    for deadline, _, i, requested in requests:
         if requested is not None:
             # An intervening writer must produce the version first.
             if next_index[requested] == i:
-                acquire(requested, True, deadline, ())
+                acquire(requested, True, deadline, (), tasks[i].job_id)
             continue
         modes = accesses[i]
         protected = modes
@@ -133,15 +139,15 @@ def plan(tasks, config, *, prefer_clean=False, reverse_loads=False, skip_overwri
             free = config.capacity_bytes - sum(info[k].reserved_bytes for k in modes)
             for key, (reads, _) in accesses[i+1].items():
                 if reads and key not in protected and info[key].reserved_bytes <= free:
-                    acquire(key, True, deadline, protected)
+                    acquire(key, True, deadline, protected, tasks[i].job_id)
                     protected.add(key)
                     free -= info[key].reserved_bytes
         admissions = modes.items()
-        if demand_order:
+        if demand_order and victim_policy is None:
             admissions = sorted(admissions, key=lambda item: (not item[1][0],
                                 -info[item[0]].size_bytes if large_first else 0))
         for key, (reads, _) in admissions:
-            acquire(key, reads, deadline, protected)
+            acquire(key, reads, deadline, protected, tasks[i].job_id)
         task = tasks[i]
         operations.append(Event('Compute', task.name, None, task.job_id, 0, task.duration_us, 0))
         pressure = False
@@ -155,6 +161,8 @@ def plan(tasks, config, *, prefer_clean=False, reverse_loads=False, skip_overwri
             if writes:
                 dirty.add(key)
             last_end[key] = deadline + task.duration_us
+            if victim_policy is not None:
+                last_used[key] = i
             uses = occurrences[key]
             pos = bisect_right(uses, i)
             next_index[key] = uses[pos] if pos < len(uses) else inf
@@ -164,4 +172,6 @@ def plan(tasks, config, *, prefer_clean=False, reverse_loads=False, skip_overwri
                 idle = spill_idle and nxt > i + 1 and (not fastest_release or pressure)
                 if dead or idle or split_after == (task.job_id, key[0]):
                     evict(key)
+    if execute is not None:
+        return execute(tasks, config, operations, accesses, info)
     return pack(tasks, config, operations)

@@ -1,6 +1,7 @@
 """Independent checks for a completed Global Planner schedule."""
 from bisect import bisect_right
 from collections import defaultdict
+from dataclasses import replace
 from math import isclose
 
 from nntile_sim.chunks import split_into_chunks
@@ -278,7 +279,14 @@ def check_versions(tasks, cfg, result):
     return checked, errors
 
 
-def require_valid(tasks, cfg, result):
+def require_valid(tasks, cfg, result, *, whole_handles=False):
+    if whole_handles:
+        # The reactive modes name whole handles; the shared validator names
+        # the corresponding single chunk. Preserve the original event log.
+        result = replace(result, events=[
+            replace(event, handle=f'{event.handle}:0') if event.handle is not None else event
+            for event in result.events
+        ])
     errors, _ = validate(tasks, cfg, result)
     if not errors:
         _, errors = check_versions(tasks, cfg, result)

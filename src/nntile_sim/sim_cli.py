@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from .parser import parse_tasks, TraceFormatError
-from .core.engine import Config, SimulationError, Simulator
+from .core.engine import DEMAND_POLICIES, Config, SimulationError, Simulator
+from .core.validation import require_valid
 
 MIB = 1024 ** 2
 GBPS_TO_BYTES_PER_US = 1000.0  # decimal GB/s -> bytes/microsecond
@@ -35,10 +36,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--d2h-gbps", type=float, required=True, help="GPU-to-CPU bandwidth in decimal GB/s")
     parser.add_argument(
         "--memory-policy",
-        choices=("lru-demand", "belady-demand", "legacy-baseline"),
+        choices=(*DEMAND_POLICIES, "legacy-baseline"),
         default="lru-demand",
     )
-    parser.add_argument("--compute-order", choices=("topological", "trace", "custom"), default="topological")
+    parser.add_argument("--prefetch", action="store_true", help="Enable prefetch for dependency-ready tasks")
+    parser.add_argument("--compute-order", choices=("topological", "submit-time", "trace", "custom"), default="topological")
     parser.add_argument("--custom-order-file", type=Path, help="Text file with one JobId per line (required for custom order)")
     parser.add_argument("--events-csv", type=Path, help="Save simulated events as CSV")
     parser.add_argument("--plot-html", type=Path, help="Save interactive Plotly timeline HTML")
@@ -77,8 +79,11 @@ def main(argv: list[str] | None = None) -> int:
                 else None
             ),
             chunk_allocation=args.chunk_allocation,
+            ready_prefetch=args.prefetch,
         )
         result = Simulator(tasks, config).run()
+        if config.compute_order == 'submit-time':
+            require_valid(tasks, config, result, whole_handles=config.chunk_size_bytes is None)
         if args.events_csv is not None:
             args.events_csv.parent.mkdir(parents=True, exist_ok=True)
             with args.events_csv.open("w", encoding="utf-8", newline="") as file:

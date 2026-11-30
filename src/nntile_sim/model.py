@@ -1,5 +1,6 @@
 """Immutable trace entities. Raw StarPU timestamps are in seconds; duration_us is in microseconds."""
 from dataclasses import dataclass
+from decimal import Decimal
 
 @dataclass(frozen=True, slots=True)
 class Access:
@@ -25,6 +26,7 @@ class Task:
     end_time: float
     submit_order: int | None
     depends_on: tuple[str, ...]
+    submit_time: Decimal | None = None
 
     @property
     def duration_us(self) -> float:

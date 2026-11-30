@@ -7,17 +7,22 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from time import perf_counter
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'src'))
+from nntile_sim.core.activity import channel_activity
+from nntile_sim.core.memory import memory_profile
 from nntile_sim.parser import parse_tasks
-from nntile_sim.core.engine import Config, Simulator
+from nntile_sim.core.engine import VICTIM_POLICIES, Config
 from nntile_sim.core.validation import require_valid
 from nntile_sim.core.scheduling.bounds import lower_bound_us
+from nntile_sim.core.scheduling.planned_schedule import H2D_PLAN_ORDERS
+from nntile_sim.core.scheduling.strategies import STRATEGIES_BY_POLICY, Strategies
 from nntile_sim.core.global_planner import schedule as global_schedule
 
 MIB = 1024 ** 2
-POLICIES = {'lru-demand', 'belady-demand', 'global-planner'}
+POLICIES = {*STRATEGIES_BY_POLICY, 'global-planner'}
 LOCK = threading.Lock()
 
 
@@ -28,21 +33,51 @@ def finite_positive(value, name, upper):
     return number
 
 
-def busy_time(events, lane):
-    intervals = sorted((e.start_us, e.end_us) for e in events if e.lane == lane and e.end_us > e.start_us)
-    total = 0.0
-    left = right = None
-    for a, b in intervals:
-        if left is None:
-            left, right = a, b
-        elif a <= right:
-            right = max(right, b)
-        else:
-            total += right - left
-            left, right = a, b
-    if left is not None:
-        total += right - left
-    return total
+def requested_configurations(payload):
+    # None denotes the original Global Planner.
+    if 'configurations' in payload:
+        items = payload['configurations']
+        if 'policies' in payload or not isinstance(items, list) or not items:
+            raise ValueError('Передайте непустой список configurations без поля policies')
+        result = []
+        for i, item in enumerate(items, 1):
+            label = f'Конфигурация {i}'
+            if item == {'kind': 'global-planner'}:
+                result.append(None)
+                continue
+            if not isinstance(item, dict) or item.get('kind') != 'strategies':
+                raise ValueError(f'{label}: неизвестный тип')
+            h2d, victim, d2h = (item.get(key) for key in ('h2d', 'victim', 'd2h'))
+            if (h2d not in ('demand', 'prefetch', 'planned')
+                    or victim not in VICTIM_POLICIES or d2h not in ('evict', 'lrp')):
+                raise ValueError(f'{label}: выберите H2D, политику вытеснения и D2H')
+            sorting = item.get('sorting')
+            h2d_plan_order = item.get('h2d_plan_order', 'consumer')
+            if 'h2d_plan_order' in item and (h2d != 'planned' or h2d_plan_order not in H2D_PLAN_ORDERS):
+                raise ValueError(f'{label}: выберите допустимый порядок для плановой H2D')
+            if d2h == 'lrp':
+                if sorting not in ('off', 'on'):
+                    raise ValueError(f'{label}: для LRP выберите Sorting OFF или ON')
+            else:
+                if 'sorting' in item:
+                    raise ValueError(f'{label}: Sorting доступен только для LRP')
+            result.append(Strategies(h2d, victim, d2h, sorting == 'on', h2d_plan_order))
+        return result
+
+    policies = payload.get('policies')
+    if not isinstance(policies, list) or not policies:
+        raise ValueError('Выберите хотя бы один алгоритм')
+    if any(not isinstance(policy, str) for policy in policies):
+        raise ValueError('Передайте идентификаторы алгоритмов строками')
+    if len(policies) != len(set(policies)):
+        raise ValueError('Список алгоритмов содержит повторяющиеся идентификаторы')
+    unsupported = [policy for policy in policies if policy not in POLICIES]
+    if unsupported:
+        raise ValueError(
+            'Сервер не поддерживает режимы: ' + ', '.join(unsupported) +
+            '. Обновите файлы проекта и перезапустите python dashboard_server.py.'
+        )
+    return [None if policy == 'global-planner' else STRATEGIES_BY_POLICY[policy] for policy in policies]
 
 
 def run(payload):
@@ -50,51 +85,61 @@ def run(payload):
     allowed = {p.name: p for p in (ROOT / 'examples').glob('*.rec')}
     if trace not in allowed:
         raise ValueError('Неизвестная трасса')
-    policies = payload.get('policies')
-    if not isinstance(policies, list) or not policies or len(policies) != len(set(policies)) or any(p not in POLICIES for p in policies):
-        raise ValueError('Выберите хотя бы один алгоритм')
+    configurations = requested_configurations(payload)
     capacity = finite_positive(payload.get('capacity_mib'), 'GPU memory', 1_000_000)
     h2d = finite_positive(payload.get('h2d_gbps'), 'H2D', 100_000)
     d2h = finite_positive(payload.get('d2h_gbps'), 'D2H', 100_000)
     chunk = finite_positive(payload.get('chunk_mib'), 'Chunk', 1_000_000)
-    if round(chunk * MIB) < 1:
+    chunk_bytes = round(chunk * MIB)
+    if chunk_bytes < 1:
         raise ValueError('Размер чанка меньше одного байта')
     order = payload.get('compute_order', 'topological')
-    if order not in ('topological', 'trace'):
+    if order not in ('topological', 'submit-time', 'trace'):
         raise ValueError('Неизвестный порядок Compute')
     tasks = parse_tasks(allowed[trace])
     if not tasks:
         raise ValueError('В трассе нет задач')
     results = []
-    for policy in policies:
+    for strategies in configurations:
+        global_planner = strategies is None
+        reactive = not global_planner and strategies.reactive
+        policy = 'global-planner' if global_planner else strategies.policy
         cfg = Config(capacity_bytes=round(capacity * MIB),
                      h2d_bytes_per_us=h2d * 1000.0,
                      d2h_bytes_per_us=d2h * 1000.0,
                      compute_order=order,
-                     memory_policy=policy if policy != 'global-planner' else 'lru-demand',
-                     chunk_size_bytes=round(chunk * MIB) if policy == 'global-planner' else None,
-                     prefetch_depth=0)
+                     memory_policy=f'{strategies.victim}-demand' if reactive else 'lru-demand',
+                     chunk_size_bytes=chunk_bytes,
+                     ready_prefetch=reactive and strategies.h2d == "prefetch")
         try:
-            result = global_schedule(tasks, cfg) if policy == 'global-planner' else Simulator(tasks, cfg).run()
-            if policy == 'global-planner':
-                require_valid(tasks, cfg, result)
+            started = perf_counter()
+            result = global_schedule(tasks, cfg) if global_planner else strategies.run(tasks, cfg)
+            planner_time_s = perf_counter() - started
+            h2d_count = sum(event.lane == 'H2D' for event in result.events)
+            d2h_count = sum(event.lane == 'D2H' for event in result.events)
+            require_valid(tasks, cfg, result)
             if result.completed_jobs != len(tasks) or result.peak_bytes > cfg.capacity_bytes:
                 raise ValueError('Недопустимое или неполное расписание')
             events = [{'lane': e.lane, 'action': e.action, 'handle': e.handle,
                        'job_id': e.job_id, 'start_us': e.start_us,
                        'end_us': e.end_us, 'used_bytes_after': e.used_bytes_after}
                       for e in result.events]
-            busy = {lane: busy_time(result.events, lane) for lane in ('Compute', 'H2D', 'D2H')}
+            activity = channel_activity(result.events, result.makespan_us)
             results.append({'policy': policy, 'status': 'ok', 'makespan_us': result.makespan_us,
                             'peak_bytes': result.peak_bytes, 'h2d_bytes': result.h2d_bytes,
                             'd2h_bytes': result.d2h_bytes, 'completed_jobs': result.completed_jobs,
-                            'busy_us': busy, 'compute_idle_us': max(0.0, result.makespan_us - busy['Compute']),
-                            'validation': 'passed' if policy == 'global-planner' else None,
-                            'lower_bound_us': lower_bound_us(tasks, cfg) if policy == 'global-planner' else None,
-                            'events': events})
+                            **activity, 'compute_idle_us': max(0.0, result.makespan_us - activity['busy_us']['Compute']),
+                            'validation': 'passed',
+                            'lower_bound_us': lower_bound_us(tasks, cfg) if global_planner else None,
+                            'prefetch_stats': result.prefetch_stats,
+                            'planner_time_s': planner_time_s, 'sorting_passes': result.sorting_passes,
+                            'h2d_count': h2d_count, 'd2h_count': d2h_count,
+                            'memory': memory_profile(tasks, cfg, result), 'events': events})
         except (ValueError, RuntimeError, AssertionError) as exc:
             results.append({'policy': policy, 'status': 'error', 'error': str(exc)})
-    return {'trace': trace, 'tasks': len(tasks), 'capacity_mib': capacity, 'results': results}
+    return {'trace': trace, 'tasks': len(tasks), 'capacity_mib': capacity, 'chunk_mib': chunk_bytes / MIB,
+            'compute_order': order, 'missing_submit_time': sum(t.submit_time is None for t in tasks),
+            'results': results}
 
 
 class Handler(BaseHTTPRequestHandler):
