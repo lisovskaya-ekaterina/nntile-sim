@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from nntile_sim.core.activity import OVERLAPS, STATES, channel_activity
 from nntile_sim.core.memory import memory_profile
 from nntile_sim.core.ready_prefetch import STAT_FIELDS
+from nntile_sim.core.reloads import STAT_FIELDS as RELOAD_FIELDS, reload_activity
 from nntile_sim.parser import parse_tasks
 from nntile_sim.core.engine import REACTIVE_POLICIES, Config, SimulationError
 from nntile_sim.core.validation import require_valid
@@ -47,7 +48,7 @@ FIELDS = (
     'validation', 'lower_bound_us', *(f'state_{name}_us' for name in STATES),
     *(f'overlap_{name}_us' for name in OVERLAPS), *MEMORY_FIELDS, *STAT_FIELDS,
     'h2d_delta_vs_off_bytes', 'd2h_delta_vs_off_bytes',
-    'missing_submit_time', 'victim', 'h2d', 'd2h', 'lrp_h2d', 'h2d_plan_order', 'sorting', 'sorting_passes', 'planner_time_s', 'h2d_count', 'd2h_count',
+    'missing_submit_time', 'victim', 'h2d', 'd2h', 'residency_end', 'deficit_evictions', 'voluntary_residency_ends', *RELOAD_FIELDS, 'lrp_h2d', 'h2d_plan_order', 'sorting', 'sorting_passes', 'planner_time_s', 'h2d_count', 'd2h_count',
 )
 EVENT_FIELDS = (
     'trace', 'capacity_mib', 'policy', 'lane', 'action', 'handle', 'job_id',
@@ -65,7 +66,7 @@ def minimum_task_footprint(tasks, chunk_bytes):
 
 
 def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
-              chunk_mib, compute_order, *, policies=POLICIES, on_lrp_eviction=None):
+              chunk_mib, compute_order, *, policies=POLICIES, on_lrp_eviction=None, collect_events=True):
     rows, event_rows = [], []
     if not math.isfinite(chunk_mib) or chunk_mib <= 0:
         raise ValueError('Chunk size must be positive and finite')
@@ -89,7 +90,8 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
             if global_planner:
                 row['sorting'] = 'Global Planner'
             else:
-                row.update(victim=strategy.victim, h2d=strategy.h2d, d2h=strategy.d2h)
+                row.update(victim=strategy.victim, h2d=strategy.h2d, d2h=strategy.d2h,
+                           residency_end=strategy.residency_end_mode)
                 if strategy.h2d == 'planned':
                     row['h2d_plan_order'] = strategy.h2d_plan_order
                 if strategy.d2h == 'lrp':
@@ -148,25 +150,31 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
                     h2d_bytes=result.h2d_bytes, d2h_bytes=result.d2h_bytes,
                     peak_bytes=result.peak_bytes, completed_jobs=result.completed_jobs,
                 )
+                if not global_planner:
+                    row.update(voluntary_residency_ends=result.voluntary_residency_ends,
+                               deficit_evictions=sum(event.action == 'DROP' for event in result.events)
+                               - result.voluntary_residency_ends)
+                row.update(reload_activity(tasks, cfg, result))
                 if policy == 'lru-demand':
                     lru_makespan = result.makespan_us
                 if lru_makespan is not None:
                     row['speedup_vs_lru'] = lru_makespan / result.makespan_us
-                family = cfg.memory_policy
+                family = (cfg.memory_policy, strategy.residency_end_mode) if reactive else None
                 if reactive and strategy.h2d == 'demand':
                     off_traffic[family] = (result.h2d_bytes, result.d2h_bytes)
                 if cfg.ready_prefetch and family in off_traffic:
                     h2d_off, d2h_off = off_traffic[family]
                     row.update(h2d_delta_vs_off_bytes=result.h2d_bytes - h2d_off,
                                d2h_delta_vs_off_bytes=result.d2h_bytes - d2h_off)
-                for event in result.events:
-                    event_rows.append(dict(
-                        trace=trace_name, capacity_mib=capacity_mib, policy=policy,
-                        lane=event.lane, action=event.action,
-                        handle=event.handle or '', job_id=event.job_id or '',
-                        start_us=event.start_us, end_us=event.end_us,
-                        used_bytes_after=event.used_bytes_after,
-                    ))
+                if collect_events:
+                    for event in result.events:
+                        event_rows.append(dict(
+                            trace=trace_name, capacity_mib=capacity_mib, policy=policy,
+                            lane=event.lane, action=event.action,
+                            handle=event.handle or '', job_id=event.job_id or '',
+                            start_us=event.start_us, end_us=event.end_us,
+                            used_bytes_after=event.used_bytes_after,
+                        ))
             except (SimulationError, ValueError, AssertionError, RuntimeError) as exc:
                 row.update(status='error', error=f'{type(exc).__name__}: {exc}')
             rows.append(row)
@@ -191,8 +199,13 @@ def main(argv=None):
                         help='Compare both planned H2D orders with LRP, for each victim and Sorting mode')
     parser.add_argument('--compare-d2h', action='store_true',
                         help='Compare eviction and production D2H for every H2D mode, with Sorting OFF')
+    parser.add_argument('--compare-residency-end', action='store_true',
+                        help='Compare Release Dead OFF and ON for every strategy combination')
+    parser.add_argument('--compare-spill-idle', action='store_true',
+                        help='Compare Release Dead with both idle-spill variants')
     parser.add_argument('--lrp-h2d', choices=('prefetch', 'planned'), default='prefetch',
                         help='H2D variant for --compare-sorting')
+    parser.add_argument('--metrics-only', action='store_true', help='Skip the per-event CSV')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
     values = (*args.capacities_mib, args.h2d_gbps, args.d2h_gbps, args.chunk_mib)
@@ -208,8 +221,14 @@ def main(argv=None):
         parser.error('Trace contains no completed compute tasks')
     if args.compare_all:
         policies = ALL_POLICIES
+    elif args.compare_spill_idle:
+        policies = tuple(policy for policy, strategy in STRATEGIES_BY_POLICY.items()
+                         if strategy.residency_end_mode != 'off')
+    elif args.compare_residency_end:
+        policies = tuple(policy for policy, strategy in STRATEGIES_BY_POLICY.items()
+                         if strategy.residency_end_mode in ('off', 'release-dead'))
     elif args.compare_d2h:
-        policies = tuple(policy for policy, strategy in STRATEGIES_BY_POLICY.items() if not strategy.sorting)
+        policies = tuple(policy for policy, strategy in STRATEGIES_BY_POLICY.items() if not strategy.sorting and not strategy.release_dead)
     elif args.compare_h2d_plan:
         policies = tuple(policy for policy, (_, prefetch, _, _) in LRP_POLICIES.items() if not prefetch)
     elif args.compare_sorting:
@@ -223,11 +242,14 @@ def main(argv=None):
         policies = POLICIES
     rows, event_rows = benchmark(tasks, args.trace.name, args.capacities_mib,
                                  args.h2d_gbps, args.d2h_gbps,
-                                 args.chunk_mib, args.compute_order, policies=policies)
+                                 args.chunk_mib, args.compute_order, policies=policies,
+                                 collect_events=not args.metrics_only)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     events_path = args.output.with_name(args.output.stem + '_events.csv')
-    for path, fields, data in ((args.output, FIELDS, rows),
-                               (events_path, EVENT_FIELDS, event_rows)):
+    exports = [(args.output, FIELDS, rows)]
+    if not args.metrics_only:
+        exports.append((events_path, EVENT_FIELDS, event_rows))
+    for path, fields, data in exports:
         with path.open('w', newline='', encoding='utf-8') as stream:
             writer = csv.DictWriter(stream, fieldnames=fields)
             writer.writeheader()
@@ -240,7 +262,9 @@ def main(argv=None):
                  if row['status'] == 'ok' else '-')
         print(f"{row['capacity_mib']:g} MiB | {row['policy']:14s} | "
               f"{row['status']:7s} | makespan={value} | {row['error']}")
-    print(f'Metrics: {args.output}\nEvents:  {events_path}')
+    print(f'Metrics: {args.output}')
+    if not args.metrics_only:
+        print(f'Events:  {events_path}')
     return 1 if any(row['status'] == 'error' for row in rows) else 0
 
 

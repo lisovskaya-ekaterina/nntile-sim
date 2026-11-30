@@ -5,11 +5,17 @@ from heapq import heappop, heappush
 
 from ...chunks import split_into_chunks
 from ..engine import SimulationResult
-from .baseline import schedule as schedule_v3
 
 
 def schedule(tasks, config):
+    from .baseline import schedule as schedule_v3
+
     return retime(tasks, config, schedule_v3(tasks, config))
+
+
+def pack_plan(tasks, config, operations, accesses, info):
+    """Execute the logical plan using the earliest-start packer."""
+    return pack(tasks, config, operations)
 
 
 def retime(tasks, config, baseline):

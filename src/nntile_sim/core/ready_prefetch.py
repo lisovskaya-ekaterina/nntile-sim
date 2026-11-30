@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from .engine import MRS_DEMAND, Event, SimulationError, SimulationResult
 from .scheduling.mrs import Candidate, ideal_compute_boundaries, select_victim
+from .scheduling.residency_end import ResidencyEnd, SpillDrops
 
 
 @dataclass(frozen=True)
@@ -18,7 +19,7 @@ COUNTERS = ('loaded', 'used', 'evicted_unused', 'reload', 'overwritten_unused', 
 STAT_FIELDS = tuple(f'prefetch_{name}_{unit}' for name in COUNTERS for unit in ('count', 'bytes'))
 
 
-def schedule_ready_prefetch(tasks, cfg, chunks_by_handle=None):
+def schedule_ready_prefetch(tasks, cfg, chunks_by_handle=None, *, residency_end=ResidencyEnd()):
     """Run a fixed Compute order and schedule at transfer and Compute boundaries."""
     sizes = {}
     for task in tasks:
@@ -92,6 +93,9 @@ def schedule_ready_prefetch(tasks, cfg, chunks_by_handle=None):
     compute_end = None
     running = None
     h2d = d2h = None
+    spill_drops = SpillDrops() if residency_end.spill_idle else None
+    pending_drops = {}
+    voluntary_ends = 0
 
     def count(category, key):
         stats[f'prefetch_{category}_count'] += 1
@@ -115,7 +119,7 @@ def schedule_ready_prefetch(tasks, cfg, chunks_by_handle=None):
             evicted_prefetch.remove((key, version))
             count('reload', key)
 
-    def drop(key):
+    def drop(key, reason=None):
         nonlocal used
         version = gpu.pop(key)
         used -= allocation[key]
@@ -126,6 +130,8 @@ def schedule_ready_prefetch(tasks, cfg, chunks_by_handle=None):
             prefetched_resident.remove(key)
             evicted_prefetch.add((key, version))
         events.append(Event('Memory', 'DROP', key, None, now, now, used))
+        if spill_drops is not None:
+            spill_drops.record(key, reason)
 
     def needs_writeback(key):
         return bool(future[key]) and cpu.get(key) != gpu[key]
@@ -159,17 +165,23 @@ def schedule_ready_prefetch(tasks, cfg, chunks_by_handle=None):
             victim = min(candidates, key=lambda k: (
                 last_touch.get(k, -1), payload[k] if chunked else 0, tie(k)))
 
-        version = gpu[victim]
-        if needs_writeback(victim):
-            d2h = Transfer(now + payload[victim] / cfg.d2h_bytes_per_us, victim, version)
-            d2h_bytes += payload[victim]
-            events.append(Event('D2H', 'UNLOAD', victim, None, now, d2h.end, used))
+        end_residency(victim)
+
+    def end_residency(key):
+        nonlocal d2h, d2h_bytes
+        if needs_writeback(key):
+            d2h = Transfer(now + payload[key] / cfg.d2h_bytes_per_us, key, gpu[key])
+            d2h_bytes += payload[key]
+            events.append(Event('D2H', 'UNLOAD', key, None, now, d2h.end, used))
         else:
-            drop(victim)
+            drop(key)
 
     def prepare_head():
         waiting = False
         for key in preparation[next_idx]:
+            if key in pending_drops:
+                waiting = True
+                continue
             version = reads[next_idx].get(key)
             if key in gpu:
                 if version is not None and gpu[key] != version:
@@ -220,7 +232,9 @@ def schedule_ready_prefetch(tasks, cfg, chunks_by_handle=None):
                     load(key, version, prefetched=True)
                     return
 
-    while next_idx < len(tasks) or running is not None:
+    while next_idx < len(tasks) or running is not None or pending_drops:
+        if pending_drops and d2h is None:
+            end_residency(next(iter(pending_drops)))
         if running is None and next_idx < len(tasks) and prepare_head():
             running = next_idx
             ready.remove(running)
@@ -244,7 +258,7 @@ def schedule_ready_prefetch(tasks, cfg, chunks_by_handle=None):
         now = min(times)
         if d2h is not None and d2h.end == now:
             cpu[d2h.key] = d2h.version
-            drop(d2h.key)
+            drop(d2h.key, pending_drops.pop(d2h.key, None))
             d2h = None
         if h2d is not None and h2d.end == now:
             gpu[h2d.key] = h2d.version
@@ -262,6 +276,29 @@ def schedule_ready_prefetch(tasks, cfg, chunks_by_handle=None):
                 cpu.pop(key, None)
             for key in required[running]:
                 last_touch[key] = running
+            if residency_end.release_dead:
+                pressure = False
+                if residency_end.require_next_pressure and next_idx < len(tasks):
+                    missing = required[next_idx] - gpu.keys()
+                    pressure = used + sum(allocation[key] for key in missing) > cfg.capacity_bytes
+                finished = preparation[running]
+                if residency_end.spill_idle:
+                    handles = dict.fromkeys(a.handle for a in tasks[running].accesses)
+                    finished = [key for handle in handles for key in keys[handle]]
+                if residency_end.smallest_first:
+                    finished = sorted(finished, key=payload.__getitem__)
+                for key in finished:
+                    nxt = future[key][0] if future[key] else float('inf')
+                    reason = residency_end.reason(
+                        job_id=tasks[running].job_id, handle=chunk_order[key][0] if chunked else key,
+                        task_index=running, next_index=nxt,
+                        next_reads=nxt != float('inf') and key in reads[nxt], next_pressure=pressure)
+                    if reason is not None:
+                        voluntary_ends += 1
+                        if needs_writeback(key):
+                            pending_drops[key] = reason
+                        else:
+                            drop(key, reason)
             for successor in successors[running]:
                 pending[successor] -= 1
                 if pending[successor] == 0:
@@ -270,4 +307,5 @@ def schedule_ready_prefetch(tasks, cfg, chunks_by_handle=None):
 
     for key in unused_prefetch:
         count('unused_at_end', key)
-    return SimulationResult(events, now, peak, h2d_bytes, d2h_bytes, len(tasks), stats)
+    return SimulationResult(events, now, peak, h2d_bytes, d2h_bytes, len(tasks), stats, voluntary_residency_ends=voluntary_ends,
+                            spill_drops=spill_drops.marked if spill_drops is not None else set())

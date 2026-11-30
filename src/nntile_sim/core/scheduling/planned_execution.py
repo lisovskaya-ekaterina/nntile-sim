@@ -74,9 +74,9 @@ def execute(tasks, config, operations, accesses, info, *, h2d_strategy, writebac
         previous_by_key = {}
         task_index = 0
         for i, (op, _, _) in enumerate(admissions):
-            while computes[task_index][1] <= i:
-                task_index += 1
             if op.lane == 'H2D':
+                while computes[task_index][1] <= i:
+                    task_index += 1
                 pending_by_task[task_index][i] = None
                 previous_admission[i] = previous_by_key.get(op.handle, -1)
             previous_by_key[op.handle] = i

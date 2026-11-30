@@ -1,9 +1,19 @@
 """Public combinations of independent H2D, victim and D2H choices."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..engine import VICTIM_POLICIES, Simulator
 from .lrp import LRP_POLICIES
+from .residency_end import ResidencyEnd
 from .planned_schedule import H2D_PLAN_ORDERS, schedule as schedule_plan
+
+
+RESIDENCY_END_MODES = {
+    'off': ResidencyEnd(),
+    'release-dead': ResidencyEnd(release_dead=True),
+    'spill-idle': ResidencyEnd(release_dead=True, spill_idle=True),
+    'spill-idle-pressure': ResidencyEnd(release_dead=True, spill_idle=True,
+                                        require_next_pressure=True, smallest_first=True),
+}
 
 
 @dataclass(frozen=True)
@@ -13,6 +23,11 @@ class Strategies:
     d2h: str
     sorting: bool = False
     h2d_plan_order: str = "consumer"
+    residency_end_mode: str = 'off'
+
+    @property
+    def release_dead(self):
+        return RESIDENCY_END_MODES[self.residency_end_mode].release_dead
 
     @property
     def reactive(self):
@@ -20,6 +35,11 @@ class Strategies:
 
     @property
     def policy(self):
+        suffix = f'-{self.residency_end_mode}' if self.residency_end_mode != 'off' else ''
+        return self.base_policy + suffix
+
+    @property
+    def base_policy(self):
         if self.reactive:
             return f'{self.victim}-{self.h2d}'
         if self.d2h == 'evict':
@@ -32,11 +52,12 @@ class Strategies:
         return name + ('-sorted' if self.sorting else '')
 
     def run(self, tasks, config, *, on_eviction=None):
+        residency_end = RESIDENCY_END_MODES[self.residency_end_mode]
         if self.reactive:
-            return Simulator(tasks, config).run()
+            return Simulator(tasks, config, residency_end=residency_end).run()
         return schedule_plan(tasks, config, self.victim, h2d=self.h2d, d2h=self.d2h,
                              h2d_plan_order=self.h2d_plan_order, sorting=self.sorting,
-                             on_eviction=on_eviction)
+                             on_eviction=on_eviction, residency_end=residency_end)
 
 
 STRATEGIES_BY_POLICY = {}
@@ -57,3 +78,12 @@ for victim in VICTIM_POLICIES:
     )
     for configuration in new_configurations:
         STRATEGIES_BY_POLICY[configuration.policy] = configuration
+
+
+BASE_STRATEGIES = tuple(STRATEGIES_BY_POLICY.values())
+for mode in RESIDENCY_END_MODES:
+    if mode == 'off':
+        continue
+    for configuration in BASE_STRATEGIES:
+        variant = replace(configuration, residency_end_mode=mode)
+        STRATEGIES_BY_POLICY[variant.policy] = variant

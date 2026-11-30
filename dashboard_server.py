@@ -18,7 +18,7 @@ from nntile_sim.core.engine import VICTIM_POLICIES, Config
 from nntile_sim.core.validation import require_valid
 from nntile_sim.core.scheduling.bounds import lower_bound_us
 from nntile_sim.core.scheduling.planned_schedule import H2D_PLAN_ORDERS
-from nntile_sim.core.scheduling.strategies import STRATEGIES_BY_POLICY, Strategies
+from nntile_sim.core.scheduling.strategies import RESIDENCY_END_MODES, STRATEGIES_BY_POLICY, Strategies
 from nntile_sim.core.global_planner import schedule as global_schedule
 
 MIB = 1024 ** 2
@@ -61,7 +61,11 @@ def requested_configurations(payload):
             else:
                 if 'sorting' in item:
                     raise ValueError(f'{label}: Sorting доступен только для LRP')
-            result.append(Strategies(h2d, victim, d2h, sorting == 'on', h2d_plan_order))
+            residency_end = item.get('residency_end', 'off')
+            if not isinstance(residency_end, str) or residency_end not in RESIDENCY_END_MODES:
+                raise ValueError(f'{label}: неизвестное правило окончания резидентности')
+            result.append(Strategies(h2d, victim, d2h, sorting == 'on', h2d_plan_order,
+                                     residency_end_mode=residency_end))
         return result
 
     policies = payload.get('policies')
@@ -134,6 +138,11 @@ def run(payload):
                             'prefetch_stats': result.prefetch_stats,
                             'planner_time_s': planner_time_s, 'sorting_passes': result.sorting_passes,
                             'h2d_count': h2d_count, 'd2h_count': d2h_count,
+                            **({} if global_planner else {
+                                'voluntary_residency_ends': result.voluntary_residency_ends,
+                                'deficit_evictions': sum(e.action == 'DROP' for e in result.events)
+                                - result.voluntary_residency_ends,
+                            }),
                             'memory': memory_profile(tasks, cfg, result), 'events': events})
         except (ValueError, RuntimeError, AssertionError) as exc:
             results.append({'policy': policy, 'status': 'error', 'error': str(exc)})

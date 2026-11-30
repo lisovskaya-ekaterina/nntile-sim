@@ -85,7 +85,7 @@ def test_benchmark_uses_same_chunks_for_all_policies():
         tasks, 'test.rec', [30 / module.MIB], 0.01, 0.01, chunk_mib,
         'topological', policies=module.ALL_POLICIES,
     )
-    assert len(rows) == 37
+    assert len(rows) == 145
     for row in rows:
         assert row['status'] == 'ok' and row['validation'] == 'passed', row
         assert row['chunk_mib'] == chunk_mib

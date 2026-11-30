@@ -3,14 +3,10 @@ from collections import defaultdict
 from dataclasses import replace
 
 from .packing import retime
-from .bounds import lower_bound_us, schedule as schedule_v8
 
 
-def schedule(tasks, config):
-    result = schedule_v8(tasks, config)
-    if result.makespan_us <= lower_bound_us(tasks, config) + 1e-6:
-        return result
-
+def remove_unused_prefetches(tasks, config, result):
+    """Remove unused LOAD/DROP pairs and repack, leaving acceptance to the caller."""
     # Track LOADs in the current residency that no operation has consumed.
     by_job = {t.job_id: t for t in tasks}
     pending = defaultdict(dict)
@@ -30,7 +26,5 @@ def schedule(tasks, config):
 
     if cancelled:
         remaining = [e for i, e in enumerate(result.events) if i not in cancelled]
-        candidate = retime(tasks, config, replace(result, events=remaining))
-        if candidate.makespan_us <= result.makespan_us:
-            return candidate
+        return retime(tasks, config, replace(result, events=remaining))
     return result

@@ -1,10 +1,7 @@
-"""Bound, compare feasible plans, and explain immediate blockers at Compute starts."""
+"""Lower bounds and immediate blockers at Compute starts."""
 from collections import defaultdict
-from itertools import product
 
 from ..engine import order_tasks
-from .residency import plan
-from .writeback import advance_writebacks, schedule as schedule_v7
 
 
 def window_bound(ordered, cfg, reserved):
@@ -106,20 +103,6 @@ def lower_bound_us(tasks, config):
             if access.writes_value:
                 writes[access.handle] = (i, finish, access.size_bytes)
     return max(finish, window_bound(ordered, config, reserved))
-
-
-def schedule(tasks, config):
-    bound = lower_bound_us(tasks, config)
-    best = schedule_v7(tasks, config)
-    for clean, reverse in product((False, True), repeat=2):
-        if best.makespan_us <= bound + 1e-6:
-            break
-        candidate = plan(tasks, config, prefer_clean=clean, reverse_loads=reverse,
-                     skip_overwritten=True)
-        candidate = advance_writebacks(tasks, config, candidate)
-        if candidate.makespan_us < best.makespan_us:
-            best = candidate
-    return best
 
 
 def compute_gaps(tasks, result):

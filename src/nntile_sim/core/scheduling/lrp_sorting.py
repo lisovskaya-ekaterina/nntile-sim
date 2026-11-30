@@ -6,9 +6,8 @@ from dataclasses import dataclass, replace
 from ...chunks import split_into_chunks
 from ..engine import Event, SimulationError
 from ..validation import require_valid
-from .optimization import early_writes
 from .packing import event_order
-from .planner import prioritize_consumers
+from .transforms import early_writes, prioritize_consumers
 from .writeback import advance_writebacks
 
 
@@ -114,4 +113,6 @@ def sort_transfers(tasks, config, baseline, *, ready_prefetch, demand_only=False
         return baseline
     events = [replace(baseline.events[e.index], start_us=e.start_us, end_us=e.end_us,
                       used_bytes_after=e.used_bytes_after) for e in best.events]
-    return replace(best, events=events, sorting_passes=tuple(passes))
+    return replace(best, events=events, sorting_passes=tuple(passes),
+                   voluntary_residency_ends=baseline.voluntary_residency_ends,
+                   spill_drops=baseline.spill_drops)

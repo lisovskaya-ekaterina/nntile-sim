@@ -12,6 +12,7 @@ from typing import Sequence
 from ..model import Task
 from ..chunks import Chunk, split_into_chunks
 from .scheduling.mrs import EXPECTED_RELEASE, Candidate, ideal_compute_boundaries, select_victim
+from .scheduling.residency_end import ResidencyEnd, SpillDrops
 
 
 VICTIM_POLICIES = ("lru", "belady", EXPECTED_RELEASE)
@@ -99,6 +100,8 @@ class SimulationResult:
     completed_jobs: int
     prefetch_stats: dict[str, int] = field(default_factory=dict)
     sorting_passes: tuple[str, ...] = ()
+    voluntary_residency_ends: int = 0
+    spill_drops: set[tuple[str, int]] = field(default_factory=set)
 
 
 def order_tasks(tasks: Sequence[Task], mode: str = 'topological', custom: Sequence[str] | None = None) -> list[Task]:
@@ -155,9 +158,14 @@ def order_tasks(tasks: Sequence[Task], mode: str = 'topological', custom: Sequen
     return result
 
 class Simulator:
-    def __init__(self, tasks: Sequence[Task], config: Config):
+    def __init__(self, tasks: Sequence[Task], config: Config, *, residency_end=ResidencyEnd()):
         self.tasks = order_tasks(tasks, config.compute_order, config.custom_order)
         self.config = config
+        self.residency_end = residency_end
+        if residency_end.release_dead and (
+                config.chunk_size_bytes is None and config.chunk_sizes_by_handle is None
+                or config.memory_policy == 'legacy-baseline' or config.prefetch_depth):
+            raise ValueError('Release Dead requires a chunked reactive strategy')
 
     def _run_chunked_demand(self, policy: str) -> SimulationResult:
         """Sequential demand-only simulation with independent GPU chunks."""
@@ -197,6 +205,7 @@ class Simulator:
 
         if policy == MRS_DEMAND:
             ideal = ideal_compute_boundaries(tasks)
+        if policy == MRS_DEMAND or self.residency_end.release_dead:
             reads = [{access.handle for access in {a.handle: a for a in task.accesses}.values()
                       if access.reads_previous_value} for task in tasks]
 
@@ -244,6 +253,27 @@ class Simulator:
         def chunk_name(key):
             return f"{key[0]}:{key[1]}"
 
+        spill_drops = SpillDrops() if self.residency_end.spill_idle else None
+
+        def end_residency(key, reason=None):
+            nonlocal now, used, d2h_bytes
+            writeback = needs_writeback(key)
+            if writeback:
+                start = now
+                size = chunks[key].size_bytes
+                d2h_bytes += size
+                now += size / cfg.d2h_bytes_per_us
+                cpu.add(key)
+            gpu.remove(key)
+            dirty.discard(key)
+            used -= allocation_bytes(key)
+            if writeback:
+                events.append(Event("D2H", "UNLOAD", chunk_name(key), None, start, now, used))
+            events.append(Event("Memory", "DROP", chunk_name(key), None, now, now, used))
+            if spill_drops is not None:
+                spill_drops.record(chunk_name(key), reason)
+
+        voluntary_ends = 0
         for task_idx, task in enumerate(tasks):
             accesses = {a.handle: a for a in task.accesses}
 
@@ -306,49 +336,7 @@ class Simulator:
                             ),
                         )
 
-                    victim_chunk = chunks[victim]
-
-                    if needs_writeback(victim):
-                        d2h_bytes += victim_chunk.size_bytes
-
-                        start = now
-                        now += (
-                            victim_chunk.size_bytes
-                            / cfg.d2h_bytes_per_us
-                        )
-
-                        cpu.add(victim)
-                        gpu.remove(victim)
-                        dirty.discard(victim)
-                        used -= allocation_bytes(victim)
-
-                        events.append(
-                            Event(
-                                "D2H",
-                                "UNLOAD",
-                                chunk_name(victim),
-                                None,
-                                start,
-                                now,
-                                used,
-                            )
-                        )
-                    else:
-                        gpu.remove(victim)
-                        dirty.discard(victim)
-                        used -= allocation_bytes(victim)
-
-                    events.append(
-                        Event(
-                            "Memory",
-                            "DROP",
-                            chunk_name(victim),
-                            None,
-                            now,
-                            now,
-                            used,
-                        )
-                    )
+                    end_residency(victim)
 
                 used += allocation_bytes(key)
                 peak = max(peak, used)
@@ -393,14 +381,31 @@ class Simulator:
                 task.duration_us,
             )
 
+            pressure = False
+            if self.residency_end.require_next_pressure and task_idx + 1 < len(tasks):
+                following = {a.handle for a in tasks[task_idx + 1].accesses}
+                pressure = used + sum(allocation_bytes(chunk.key) for handle in following
+                                      for chunk in chunks_by_handle[handle] if chunk.key not in gpu) > cfg.capacity_bytes
+            finished = ([chunk.key for handle in accesses for chunk in chunks_by_handle[handle]]
+                        if self.residency_end.spill_idle else sorted(required))
+            if self.residency_end.smallest_first:
+                finished.sort(key=lambda key: chunks[key].size_bytes)
             clock += 1
-            for key in sorted(required):
+            for key in finished:
                 last_touch[key] = clock
                 remaining[key] -= 1
 
                 if accesses[key[0]].writes_value:
                     dirty.add(key)
                     cpu.discard(key)
+                if self.residency_end.release_dead:
+                    nxt = future_uses[key][0] if future_uses[key] else float("inf")
+                    reason = self.residency_end.reason(
+                        job_id=task.job_id, handle=key[0], task_index=task_idx, next_index=nxt,
+                        next_reads=nxt != float("inf") and key[0] in reads[nxt], next_pressure=pressure)
+                    if reason is not None:
+                        end_residency(key, reason)
+                        voluntary_ends += 1
 
         return SimulationResult(
             events,
@@ -409,6 +414,8 @@ class Simulator:
             h2d_bytes,
             d2h_bytes,
             len(tasks),
+            voluntary_residency_ends=voluntary_ends,
+            spill_drops=spill_drops.marked if spill_drops is not None else set(),
         )
 
     def _run_prefetch(self) -> SimulationResult:
@@ -710,7 +717,7 @@ class Simulator:
             if self.config.chunk_size_bytes is not None or self.config.chunk_sizes_by_handle is not None:
                 sizes = {a.handle: a.size_bytes for task in self.tasks for a in task.accesses}
                 chunks = self._build_chunks(sizes)
-            return schedule_ready_prefetch(self.tasks, self.config, chunks)
+            return schedule_ready_prefetch(self.tasks, self.config, chunks, residency_end=self.residency_end)
 
         if self.config.prefetch_depth > 0:
             if self.config.prefetch_depth != 1:

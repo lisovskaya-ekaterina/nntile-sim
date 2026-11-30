@@ -1,27 +1,40 @@
 """Try partial prefetch across the longest Compute wait."""
 from bisect import bisect_left
 from collections import defaultdict
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Mapping
 
 from ...chunks import split_into_chunks
 from ..engine import Event, SimulationError
 from ..validation import require_valid
 from .packing import event_order, pack
+from .search import ScheduleSearch
 
 
-def improve_prefetch(tasks, cfg, original):
+@dataclass(frozen=True)
+class PrefetchCandidate:
+    limit: int
+    operations: tuple[Event, ...]
+    reservations: Mapping[str, int]
+
+
+def prefetch_candidates(tasks, cfg, original):
+    """Yield the historical prefetch edits in increasing prefix size."""
     jobs = {task.job_id: task for task in tasks}
     sizes = {a.handle: a.size_bytes for t in tasks for a in t.accesses}
     widths = dict(cfg.chunk_sizes_by_handle or ())
     chunks = {h: split_into_chunks(h, size, widths.get(h, cfg.chunk_size_bytes or size)) for h, size in sizes.items()}
     payload = {f'{h}:{c.index}': c.size_bytes for h, group in chunks.items() for c in group}
-    reservations = {key: chunks[key.rsplit(':', 1)[0]][0].reserved_bytes for key in payload}
+    reservations = MappingProxyType({key: chunks[key.rsplit(':', 1)[0]][0].reserved_bytes
+                                     for key in payload})
     ops = sorted(original.events, key=event_order)
     computes = [e for e in ops if e.lane == 'Compute']
     if len(computes) < 2:
-        return original
+        return
     prior, target = max(zip(computes, computes[1:]), key=lambda pair: pair[1].start_us - pair[0].end_us)
     if target.start_us <= prior.end_us + 1e-6:
-        return original
+        return
     anchor = ops.index(prior)
     deadline = ops.index(target)
     required = {a.handle for a in jobs[target.job_id].accesses if a.reads_previous_value}
@@ -70,9 +83,8 @@ def improve_prefetch(tasks, cfg, original):
                     loads.append((i, group.pop()))
 
     if not loads:
-        return original
-    best = original
-    # Sample fractions of the eligible loads; retain the original as a candidate.
+        return
+    # Sample fractions of the eligible loads in their original order.
     for limit in sorted({max(1, len(loads) * n // 4) for n in (1, 2, 3, 4)}):
         advance = []
         insert = defaultdict(list)
@@ -93,20 +105,37 @@ def improve_prefetch(tasks, cfg, original):
             stream.extend(insert[i])
             if i not in omit:
                 stream.append(event)
-        # Delayed reloads may conflict with other reservations at their new positions.
-        balance = 0
-        for event in stream:
-            if event.action in ('LOAD', 'ALLOC', 'DROP'):
-                size = reservations[event.handle]
-                balance += -size if event.action == 'DROP' else size
-                if balance > cfg.capacity_bytes:
-                    break
-        else:
-            candidate = pack(tasks, cfg, stream)
-            if candidate.makespan_us < best.makespan_us - 1e-6:
-                try:
-                    require_valid(tasks, cfg, candidate)
-                except SimulationError:
-                    continue
-                best = candidate
-    return best
+        yield PrefetchCandidate(limit, tuple(stream), reservations)
+
+
+def apply_prefetch_candidate(tasks, cfg, candidate):
+    """Time the candidate's operations, or return None over capacity."""
+    balance = 0
+    for event in candidate.operations:
+        if event.action in ('LOAD', 'ALLOC', 'DROP'):
+            size = candidate.reservations[event.handle]
+            balance += -size if event.action == 'DROP' else size
+            if balance > cfg.capacity_bytes:
+                return None
+    return pack(tasks, cfg, candidate.operations)
+
+
+def improve_prefetch(tasks, cfg, original, *, observe=None):
+    """Choose the fastest valid one-pass partial-prefetch result."""
+    search = ScheduleSearch(original, observe=observe)
+
+    def valid(candidate):
+        try:
+            require_valid(tasks, cfg, candidate)
+        except SimulationError:
+            return False
+        return True
+
+    for edit in prefetch_candidates(tasks, cfg, original):
+        candidate = apply_prefetch_candidate(tasks, cfg, edit)
+        if candidate is None:
+            search.report('rejected', 'partial-prefetch', edit.limit, 'capacity')
+            continue
+        search.consider('partial-prefetch', edit.limit, candidate, minimum_gain_us=1e-6,
+                        admissible=valid)
+    return search.best

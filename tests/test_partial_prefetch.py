@@ -3,7 +3,9 @@ from unittest import TestCase
 from nntile_sim.core.engine import Config, Event
 from nntile_sim.core.scheduling.bounds import lower_bound_us
 from nntile_sim.core.scheduling.packing import pack
-from nntile_sim.core.scheduling.partial_prefetch import improve_prefetch
+from nntile_sim.core.scheduling.partial_prefetch import (
+    apply_prefetch_candidate, improve_prefetch, prefetch_candidates,
+)
 from nntile_sim.core.validation import require_valid
 from nntile_sim.core.exact_small import exact_us
 from test_global_planner import make_tasks
@@ -29,6 +31,10 @@ class PartialPrefetchTests(TestCase):
                   Event('H2D', 'LOAD', 'X:0', None, 0, 10, 0), compute(2), compute(3)]
         baseline = pack(tasks, cfg, stream)
         require_valid(tasks, cfg, baseline)
+        [edit] = prefetch_candidates(tasks, cfg, baseline)
+        candidate = apply_prefetch_candidate(tasks, cfg, edit)
+        require_valid(tasks, cfg, candidate)
         best = improve_prefetch(tasks, cfg, baseline)
+        self.assertEqual(candidate, best)
         require_valid(tasks, cfg, best)
         self.assertAlmostEqual(baseline.makespan_us - best.makespan_us, 10)

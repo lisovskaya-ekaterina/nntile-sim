@@ -5,7 +5,6 @@ from dataclasses import replace
 from operator import itemgetter
 
 from .packing import retime
-from .residency import schedule as schedule_v6
 
 
 def reserve_window(holes, blocked, release, deadline, duration):
@@ -28,7 +27,7 @@ def reserve_window(holes, blocked, release, deadline, duration):
     return None
 
 
-def advance_writebacks(tasks, config, baseline):
+def advance_writebacks_candidate(tasks, config, baseline):
     """Reserve idle D2H intervals; DROP remains ordered after intervening reads."""
     by_job = {task.job_id: task for task in tasks}
     accesses = defaultdict(list)
@@ -68,12 +67,10 @@ def advance_writebacks(tasks, config, baseline):
         events.append(event)
     if not moved:
         return baseline
-    candidate = retime(tasks, config, replace(baseline, events=events))
+    return retime(tasks, config, replace(baseline, events=events))
+
+
+def advance_writebacks(tasks, config, baseline):
+    """Keep the original on a makespan tie."""
+    candidate = advance_writebacks_candidate(tasks, config, baseline)
     return min((baseline, candidate), key=lambda result: result.makespan_us)
-
-
-def schedule(tasks, config):
-    baseline = schedule_v6(tasks, config)
-    if baseline.makespan_us <= sum(task.duration_us for task in tasks) + 1e-6:
-        return baseline
-    return advance_writebacks(tasks, config, baseline)

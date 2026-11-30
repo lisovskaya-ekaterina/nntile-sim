@@ -11,7 +11,7 @@ def configuration(h2d, victim='lru', d2h='evict', **extra):
 
 
 def all_configurations():
-    return [
+    configurations = [
         config
         for victim in server.VICTIM_POLICIES
         for config in (
@@ -23,7 +23,11 @@ def all_configurations():
             *(configuration('planned', victim, 'lrp', sorting=sorting, h2d_plan_order='backward')
               for sorting in ('off','on')),
         )
-    ] + [{'kind':'global-planner'}]
+    ]
+    return [dict(item, residency_end=mode) for mode in server.RESIDENCY_END_MODES
+            for item in configurations] + [
+        {'kind': 'global-planner'},
+    ]
 
 
 @pytest.mark.parametrize('options,message', [
@@ -31,6 +35,7 @@ def all_configurations():
     (configuration('planned', d2h='lrp', sorting='off', h2d_plan_order='unknown'), 'порядок'),
     (configuration('prefetch', d2h='lrp', sorting='off', h2d_plan_order='backward'), 'порядок'),
     (configuration('prefetch', sorting='off'), 'только для LRP'),
+    (configuration('demand', residency_end='split-after'), 'окончания резидентности'),
     (configuration(''), 'выберите H2D'),
     ({'kind':'global-planner','h2d':'demand'}, 'неизвестный тип'),
 ])
@@ -52,7 +57,7 @@ def test_all_configurations_match_legacy_api(monkeypatch, order):
     response = server.run({**common,'configurations':all_configurations()})
     assert response['chunk_mib'] == common['chunk_mib']
     actual = response['results']
-    assert len(actual) == 37
+    assert len(actual) == 145
     assert {row['policy'] for row in actual} == server.POLICIES
     reference = server.run({**common,'policies':[row['policy'] for row in actual]})['results']
     for before, after in zip(reference, actual, strict=True):

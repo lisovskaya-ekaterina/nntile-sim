@@ -80,6 +80,12 @@ const fields = {
   }},
   victim: {label:'Выбор жертвы', values:{lru:'LRU',belady:'Belady','expected-release':'MRS — по ожидаемому освобождению памяти'}},
   d2h: {label:'Выгрузка D2H', values:{evict:'При вытеснении',lrp:'По плану (LRP)'}},
+  residency_end: {label:'Окончание резидентности', values:{
+    off:'Текущее поведение',
+    'release-dead':'Release Dead — после последнего использования или перед полной перезаписью',
+    'spill-idle':'Release Dead + разрыв между обращениями',
+    'spill-idle-pressure':'Release Dead + разрыв при нехватке памяти',
+  }},
   sorting: {label:'Сортировка передач', values:{off:'OFF',on:'ON'}},
 };
 const simulations = [];
@@ -88,13 +94,15 @@ let nextSimulationId = 1;
 const orderLabels = {topological:'Topological (NetworkX)', 'submit-time':'Submit Time', trace:'Start Time'};
 
 function simulationName({id, simulationId, configuration, compareOrders, compute_order}) {
-  const {kind, h2d, h2d_plan_order, victim, d2h, sorting} = configuration;
+  const {kind, h2d, h2d_plan_order, victim, d2h, sorting, residency_end} = configuration;
   let title = `Симуляция ${simulationId ?? id}`;
   if (kind === 'global-planner') title += ' · Global Planner';
   else if (victim && h2d && d2h) {
     const sortingName = d2h === 'lrp' && sorting ? 'Sorting ' + fields.sorting.values[sorting] : '';
     const planName = h2d === 'planned' ? fields.h2d_plan_order.values[h2d_plan_order] : '';
-    title += ' · ' + [fields.victim.values[victim], fields.h2d.values[h2d], planName, fields.d2h.values[d2h], sortingName]
+    title += ' · ' + [fields.victim.values[victim], fields.h2d.values[h2d], planName, fields.d2h.values[d2h], sortingName,
+                      residency_end === 'release-dead' ? 'Release Dead' :
+                        residency_end !== 'off' ? fields.residency_end.values[residency_end] : '']
       .filter(Boolean).join(' · ');
   }
   return compareOrders ? `${title} · ${orderLabels[compute_order]}` : title;
@@ -168,7 +176,7 @@ $('simulations').addEventListener('click', event => {
 
 function addSimulation(kind) {
   const id = nextSimulationId++;
-  const configuration = kind === 'strategies' ? {kind, h2d_plan_order:'consumer'} : {kind};
+  const configuration = kind === 'strategies' ? {kind, h2d_plan_order:'consumer', residency_end:'off'} : {kind};
   simulations.push({id, configuration});
   renderSimulations();
   $('simulations').querySelector(`[data-id="${id}"] select, [data-id="${id}"] button`).focus();
