@@ -13,6 +13,7 @@ from time import perf_counter
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'src'))
 from nntile_sim.core.activity import channel_activity
+from nntile_sim.core.comparison import add_lru_speedups
 from nntile_sim.core.memory import memory_profile
 from nntile_sim.parser import parse_tasks
 from nntile_sim.core.engine import VICTIM_POLICIES, Config
@@ -195,7 +196,7 @@ def run(payload):
             results.append({'policy': policy, 'executor': executor, 'status': 'ok', 'makespan_us': result.makespan_us,
                             'peak_bytes': result.peak_bytes, 'h2d_bytes': result.h2d_bytes,
                             'd2h_bytes': result.d2h_bytes, 'completed_jobs': result.completed_jobs,
-                            **activity, 'compute_idle_us': max(0.0, result.makespan_us - activity['busy_us']['Compute']),
+                            **activity,
                             'validation': 'passed',
                             **asdict(bounds), **bound_metrics(bounds, result.makespan_us),
                             'prefetch_stats': result.prefetch_stats,
@@ -211,6 +212,7 @@ def run(payload):
                             'memory': memory_profile(tasks, cfg, result), 'events': events})
         except (ValueError, RuntimeError, AssertionError) as exc:
             results.append({'policy': policy, 'executor': executor, 'status': 'error', 'error': str(exc)})
+    add_lru_speedups(results)
     return {'trace': trace, 'tasks': len(tasks), 'capacity_mib': capacity, 'chunk_mib': chunk_bytes / MIB,
             'compute_order': order, 'missing_submit_time': sum(t.submit_time is None for t in tasks),
             'results': results}

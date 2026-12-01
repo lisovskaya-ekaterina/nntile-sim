@@ -52,13 +52,38 @@ def test_benchmark_and_dashboard_agree_on_bound_metrics(monkeypatch):
                                     chunk, 'topological')
     dashboard = server.run(dict(trace='tasks_mbs1.rec', capacity_mib=capacity, chunk_mib=chunk,
                                 h2d_gbps=.001, d2h_gbps=.001, policies=list(module.POLICIES)))['results']
-    keys = ('compute_bound_us', 'phase_bound_us', 'window_bound_us', 'lower_bound_us', 'active_bound',
+    keys = (*module.COMPUTE_IDLE_FIELDS, 'speedup_vs_lru',
+            'compute_bound_us', 'phase_bound_us', 'window_bound_us', 'lower_bound_us', 'active_bound',
             'bound_gap_us', 'bound_status', 'optimality_gap_pct', 'unavoidable_idle_lb_us', 'idle_gap_pct')
     for row, result in zip(benchmark, dashboard, strict=True):
         assert row['status'] == result['status'] == 'ok'
         assert {k: row[k] for k in keys} == {k: result[k] for k in keys}
     assert benchmark[0]['bound_status'] == 'not-reached'
     assert benchmark[-1]['bound_status'] == 'reached'
+
+
+def test_speedup_does_not_depend_on_execution_order():
+    tasks = [task(1, [('a', 10, 'R')]), task(2, [('b', 10, 'R')], deps=(1,))]
+    args = (tasks, 'test.rec', [10 / module.MIB, 20 / module.MIB],
+            .001, .001, 10 / module.MIB, 'topological')
+    earlier, _ = module.benchmark(*args, policies=('lru-demand', 'belady-prefetch'))
+    later, _ = module.benchmark(*args, policies=('belady-prefetch', 'lru-demand'))
+    def speedups(rows):
+        return {(row['capacity_mib'], row['policy']): row['speedup_vs_lru'] for row in rows}
+
+    assert speedups(earlier) == speedups(later)
+    assert all(value is not None for value in speedups(later).values())
+    without_lru, _ = module.benchmark(*args, policies=('belady-prefetch',))
+    assert all(row['speedup_vs_lru'] is None for row in without_lru)
+
+
+def test_failed_lru_cannot_supply_a_reference():
+    rows = [
+        dict(policy='lru-demand', status='error', makespan_us=20),
+        dict(policy='belady-demand', status='ok', makespan_us=10),
+    ]
+    module.add_lru_speedups(rows)
+    assert all(row['speedup_vs_lru'] is None for row in rows)
 
 
 def test_invalid_bound_exports_signed_gap_with_unavailable_ratios(monkeypatch, tmp_path):

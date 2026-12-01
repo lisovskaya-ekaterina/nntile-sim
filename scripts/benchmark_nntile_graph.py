@@ -19,10 +19,12 @@ from time import perf_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from nntile_sim.core.activity import OVERLAPS, STATES, channel_activity
+from nntile_sim.core.activity import COMPUTE_IDLE_FIELDS, OVERLAPS, STATES, channel_activity
+from nntile_sim.core.comparison import add_lru_speedups
 from nntile_sim.core.memory import memory_profile
 from nntile_sim.core.ready_prefetch import STAT_FIELDS
 from nntile_sim.core.reloads import STAT_FIELDS as RELOAD_FIELDS, reload_activity
+from nntile_sim.core.time_tolerance import time_precedes
 from nntile_sim.parser import parse_tasks
 from nntile_sim.core.engine import REACTIVE_POLICIES, Config, SimulationError
 from nntile_sim.core.validation import require_valid
@@ -43,7 +45,8 @@ MEMORY_FIELDS = tuple(f'{kind}_{metric}' for kind in ('reserved', 'resident')
                       for metric in ('peak_bytes', 'mean_bytes', 'mean_pct'))
 FIELDS = (
     'trace', 'tasks', 'capacity_mib', 'policy', 'chunk_mib', 'status',
-    'makespan_us', 'speedup_vs_lru', 'compute_idle_us', 'compute_utilization_pct',
+    'makespan_us', 'speedup_vs_lru', *COMPUTE_IDLE_FIELDS,
+    'compute_utilization_pct',
     'h2d_busy_us', 'h2d_utilization_pct', 'd2h_busy_us', 'd2h_utilization_pct',
     'h2d_bytes', 'd2h_bytes', 'peak_bytes', 'completed_jobs', 'error', 'h2d_gbps', 'd2h_gbps', 'compute_order',
     'validation', 'lower_bound_us', 'compute_bound_us', 'phase_bound_us', 'window_bound_us', 'active_bound',
@@ -80,7 +83,7 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
     missing_submit_time = sum(t.submit_time is None for t in tasks)
     for capacity_mib in capacities_mib:
         capacity_bytes = round(capacity_mib * MIB)
-        lru_makespan = None
+        comparison = []
         off_traffic = {}
         instance = None
         bounds = None
@@ -103,7 +106,7 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
                     row.update(lrp_h2d=strategy.h2d, sorting='ON' if strategy.sorting else 'OFF')
             if capacity_bytes < minimum:
                 row.update(status='skipped', error='Capacity below maximum chunked task footprint')
-                rows.append(row)
+                comparison.append(row)
                 continue
             try:
                 if instance is None:
@@ -128,12 +131,13 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
                     raise SimulationError('Invalid makespan')
                 activity = channel_activity(result.events, result.makespan_us)
                 busy = activity['busy_us']
-                if busy['Compute'] > result.makespan_us + 1e-5:
+                if time_precedes(result.makespan_us, busy['Compute']):
                     raise SimulationError('Compute busy time exceeds makespan')
                 if bounds is None:
                     bounds = lower_bound_details(tasks, instance)
                 row.update(
                     **asdict(bounds), **bound_metrics(bounds, result.makespan_us),
+                    **{name: activity[name] for name in COMPUTE_IDLE_FIELDS},
                     **{f'state_{name}_us': time for name, time in activity['state_us'].items()},
                     **{f'overlap_{name}_us': time for name, time in activity['overlap_us'].items()},
                     **{f'{kind}_{metric}': value
@@ -143,7 +147,6 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
                     status='ok', makespan_us=result.makespan_us,
                     sorting_passes=','.join(result.sorting_passes), planner_time_s=planner_time_s,
                     h2d_count=h2d_count, d2h_count=d2h_count,
-                    compute_idle_us=max(0.0, result.makespan_us - busy['Compute']),
                     compute_utilization_pct=100 * busy['Compute'] / result.makespan_us,
                     h2d_busy_us=busy['H2D'],
                     h2d_utilization_pct=100 * busy['H2D'] / result.makespan_us,
@@ -157,10 +160,6 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
                                deficit_evictions=sum(event.action == 'DROP' for event in result.events)
                                - result.voluntary_residency_ends)
                 row.update(reload_activity(tasks, cfg, result))
-                if policy == 'lru-demand':
-                    lru_makespan = result.makespan_us
-                if lru_makespan is not None:
-                    row['speedup_vs_lru'] = lru_makespan / result.makespan_us
                 family = (cfg.memory_policy, strategy.residency_end_mode) if reactive else None
                 if reactive and strategy.h2d == 'demand':
                     off_traffic[family] = (result.h2d_bytes, result.d2h_bytes)
@@ -179,7 +178,9 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
                         ))
             except (SimulationError, ValueError, AssertionError, RuntimeError) as exc:
                 row.update(status='error', error=f'{type(exc).__name__}: {exc}')
-            rows.append(row)
+            comparison.append(row)
+        add_lru_speedups(comparison)
+        rows.extend(comparison)
     return rows, event_rows
 
 

@@ -1,16 +1,10 @@
 """Lower bounds and immediate blockers at Compute starts."""
 from collections import defaultdict
 from dataclasses import dataclass
-from math import ulp
 
 from ..engine import order_tasks
-
-
-BOUND_TOLERANCE_US = 1e-6
-
-
-def bound_tolerance_us(makespan_us, bound_us, minimum_us=BOUND_TOLERANCE_US):
-    return max(minimum_us, 4 * max(ulp(makespan_us), ulp(bound_us)))
+from ..time_tolerance import TIME_TOLERANCE_US as BOUND_TOLERANCE_US
+from ..time_tolerance import time_tolerance_us as bound_tolerance_us
 
 
 def bound_status(makespan_us, bound_us, *, tolerance_us=BOUND_TOLERANCE_US):

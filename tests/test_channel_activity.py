@@ -1,4 +1,6 @@
-from nntile_sim.core.activity import channel_activity
+import pytest
+
+from nntile_sim.core.activity import COMPUTE_IDLE_FIELDS, channel_activity
 from nntile_sim.core.engine import Event
 
 
@@ -27,3 +29,28 @@ def test_adjacent_events_clipped_at_makespan():
     assert sum(stats['state_us'].values()) == 3
     assert channel_activity([], 8)['state_us']['idle'] == 8
     assert not any(channel_activity([], 0)['state_us'].values())
+
+
+@pytest.mark.parametrize(('events', 'makespan', 'expected'), [
+    ([event('Compute', 2, 4), event('Compute', 7, 9), event('D2H', 3, 10)], 12, (8, 2, 3, 3)),
+    ([event('H2D', 1, 7)], 8, (8, 8, 0, 0)),
+    ([event('Compute', 0, 4)], 0, (0, 0, 0, 0)),
+    ([event('Compute', 0, 4), event('Compute', 4, 8)], 8, (0, 0, 0, 0)),
+])
+def test_compute_idle_partition(events, makespan, expected):
+    activity = channel_activity(reversed(events), makespan)
+    total, startup, internal, tail = (activity[key] for key in COMPUTE_IDLE_FIELDS)
+    assert (total, startup, internal, tail) == expected
+    assert startup + internal + tail == total
+    assert total == makespan - activity['busy_us']['Compute']
+    assert internal == activity['internal_idle_us']['Compute']
+
+
+def test_tiny_internal_gap_after_long_startup():
+    start = 1e12
+    activity = channel_activity([event('Compute', start, start + 1),
+                                 event('Compute', start + 1.001, start + 2)], start + 3)
+    expected_gap = (start + 1.001) - (start + 1)
+    assert activity['compute_internal_idle_us'] == expected_gap
+    components = (activity[key] for key in COMPUTE_IDLE_FIELDS[1:])
+    assert sum(components) == pytest.approx(activity['compute_idle_us'], rel=0, abs=.0005)

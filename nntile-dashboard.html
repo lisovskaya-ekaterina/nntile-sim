@@ -515,7 +515,11 @@ $('addSimulation').onclick = () => addSimulation('strategies');
 $('addGlobalPlanner').onclick = () => addSimulation('global-planner');
 renderSimulations();
 let dataset=null, current=null, hitboxes=[];
-function num(n,d=3){return Number(n).toLocaleString('ru-RU',{maximumFractionDigits:d})}
+function num(n,d=3){
+  const value = Number(n);
+  const roundedZero = Math.abs(value) < 0.5 * 10 ** -d;
+  return (roundedZero ? 0 : value).toLocaleString('ru-RU',{maximumFractionDigits:d});
+}
 function escapeHTML(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function view(){const r=dataset?.results.find(r=>String(r.id)===$('viewPolicy').value);return r?.status==='ok'?r:null}
 function windowRange(){let duration=current?.makespan_us||1;let z=+$('zoom').value;let fraction=Math.pow(10,-z/50);let span=Math.max(duration*fraction,Math.min(duration,1e-9));let start=(duration-span)*(+$('pan').value/1000);return [start,start+span]}
@@ -734,7 +738,11 @@ function renderResultSummaries(preserveView = false) {
     const values = result.status === 'ok'
       ? `<strong>${num(result.makespan_us/1e6,6)} с</strong>
          <small>Расчёт расписания: ${num(result.planner_time_s,4)} с</small><br>
-         <small>Простой Compute: ${num(result.compute_idle_us/1e6,6)} с</small>
+         <small>Ускорение к LRU · ${result.speedup_vs_lru == null ? 'N/A' : num(result.speedup_vs_lru,3) + '×'}</small><br>
+         <small>Простой Compute: ${num(result.compute_idle_us/1e6,6)} с</small><br>
+         <small>До старта · ${num(result.compute_startup_idle_us/1e6,6)} с /
+           Внутри · ${num(result.compute_internal_idle_us/1e6,6)} с /
+           После · ${num(result.compute_tail_idle_us/1e6,6)} с</small>
          ${result.validation === 'passed' ? '<small> · Расписание проверено</small>' : ''}`
       : `<div class="error">${escapeHTML(result.error)}</div>`;
     const executorLabel = fields.executor.values[result.executor];

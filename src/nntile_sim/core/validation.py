@@ -2,12 +2,13 @@
 from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import replace
-from math import isclose
+from math import isfinite
 
 from nntile_sim.chunks import split_into_chunks
 from nntile_sim.core.engine import SimulationError, order_tasks
+from nntile_sim.core.time_tolerance import TIME_TOLERANCE_US as EPS
+from nntile_sim.core.time_tolerance import time_precedes, time_tolerance_us
 
-EPS = 1e-6
 
 
 def validate(tasks, cfg, result):
@@ -50,7 +51,11 @@ def validate(tasks, cfg, result):
     lane_intervals = defaultdict(list)
     actions = []
     for e in result.events:
-        check(e.end_us + EPS >= e.start_us >= -EPS, f'invalid event time: {e}')
+        if not (isfinite(e.start_us) and isfinite(e.end_us)):
+            check(False, f'invalid event time: {e}')
+            continue
+        check(e.start_us >= -EPS and not time_precedes(e.end_us, e.start_us),
+              f'invalid event time: {e}')
         if e.lane in ('Compute', 'H2D', 'D2H'):
             lane_intervals[e.lane].append((e.start_us, e.end_us, e))
         expected = None
@@ -62,7 +67,8 @@ def validate(tasks, cfg, result):
                 rate = cfg.h2d_bytes_per_us if e.lane == 'H2D' else cfg.d2h_bytes_per_us
                 expected = chunks[e.handle].size_bytes / rate
         if expected is not None:
-            check(isclose(e.end_us - e.start_us, expected, rel_tol=0, abs_tol=EPS),
+            # Subtraction inherits the quantization of both timestamps.
+            check(abs((e.end_us - e.start_us) - expected) <= time_tolerance_us(e.start_us, e.end_us),
                   f'{e.lane} duration mismatch: {e}')
 
         if e.lane == 'Compute':
@@ -81,7 +87,7 @@ def validate(tasks, cfg, result):
     for lane, intervals in lane_intervals.items():
         intervals.sort(key=lambda v: (v[0], v[1]))
         for prev, cur in zip(intervals, intervals[1:]):
-            check(cur[0] + EPS >= prev[1], f'{lane} lane overlap: {prev[2]} / {cur[2]}')
+            check(not time_precedes(cur[0], prev[1]), f'{lane} lane overlap: {prev[2]} / {cur[2]}')
 
     # At equal timestamps, completed transfers/compute release locks first.
     # DROP precedes ALLOC; H2D reserves memory at transfer start.
@@ -167,7 +173,9 @@ def validate(tasks, cfg, result):
     check(result.completed_jobs == len(jobs_done), 'completed_jobs metric mismatch')
     check(result.peak_bytes == peak, f'peak_bytes metric mismatch: {result.peak_bytes} != {peak}')
     max_end = max((e.end_us for e in result.events), default=0)
-    check(isclose(result.makespan_us, max_end, abs_tol=EPS), f'makespan metric mismatch: {result.makespan_us} != {max_end}')
+    check(isfinite(result.makespan_us) and
+          abs(result.makespan_us - max_end) <= time_tolerance_us(result.makespan_us, max_end),
+          f'makespan metric mismatch: {result.makespan_us} != {max_end}')
     check(result.h2d_bytes == sum(chunks[e.handle].size_bytes for e in result.events if e.lane == 'H2D' and e.handle in chunks), 'H2D bytes mismatch')
     check(result.d2h_bytes == sum(chunks[e.handle].size_bytes for e in result.events if e.lane == 'D2H' and e.handle in chunks), 'D2H bytes mismatch')
     return errors, peak
@@ -230,7 +238,6 @@ def check_versions(tasks, cfg, result):
 
     errors = []
     checked = 0
-    EPS = 1e-6
 
     for key, transfers in d2h_by_chunk.items():
         computes = computes_by_chunk[key]
@@ -244,7 +251,7 @@ def check_versions(tasks, cfg, result):
 
             # D2H cannot overlap any Compute using the same chunk.
             for cstart, cend, writes, job_id in computes:
-                if start < cend - EPS and end > cstart + EPS:
+                if time_precedes(start, cend) and time_precedes(cstart, end):
                     errors.append(
                         f"{key}: D2H [{start:.3f}, {end:.3f}] "
                         f"overlaps Compute {job_id} "
@@ -255,7 +262,7 @@ def check_versions(tasks, cfg, result):
             # D2H must stay inside one GPU residency interval.
             resident = False
             for timestamp, action in residency:
-                if timestamp > start + EPS:
+                if time_precedes(start, timestamp):
                     break
                 resident = action != "DROP"
 
@@ -266,7 +273,7 @@ def check_versions(tasks, cfg, result):
                 )
 
             for timestamp, action in residency:
-                if start + EPS < timestamp < end - EPS:
+                if time_precedes(start, timestamp) and time_precedes(timestamp, end):
                     errors.append(
                         f"{key}: {action} during D2H "
                         f"at {timestamp:.3f}"

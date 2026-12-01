@@ -1,13 +1,15 @@
+from dataclasses import replace
 from math import ulp
 from types import SimpleNamespace
 
 import pytest
 
-from nntile_sim.core.engine import Config
+from nntile_sim.core.engine import Config, Event, SimulationResult
 from nntile_sim.core.scheduling import planner
 from nntile_sim.core.scheduling.bounds import LowerBound, bound_metrics, bound_status
 from nntile_sim.core.scheduling.planner_diagnostics import PlannerDiagnostics
 from nntile_sim.core.scheduling.search import ScheduleSearch
+from nntile_sim.core.validation import validate
 from test_global_planner import make_tasks
 
 
@@ -27,6 +29,30 @@ def test_rounding_at_large_makespans():
     bound = 1e12
     assert bound_status(bound - ulp(bound), bound) == 'reached'
     assert bound_status(bound - 8 * ulp(bound), bound) == 'violated'
+
+
+def test_long_schedule_duration_roundoff_and_tampered_makespan():
+    tasks = make_tasks([[] for _ in range(4097)], durations=[1 / 3] * 4097)
+    tasks[0] = replace(tasks[0], end_time=1_000_000)
+    now = 0.0
+    events = []
+    for task in tasks:
+        end = now + task.duration_us
+        events.append(Event('Compute', 'COMPUTE', None, task.job_id, now, end, 0))
+        now = end
+    cfg = Config(1, 1, 1, compute_order='trace')
+    result = SimulationResult(events, now, 0, 0, 0, len(tasks))
+    assert abs(events[-1].end_us - events[-1].start_us - tasks[-1].duration_us) > 1e-6
+    assert validate(tasks, cfg, result)[0] == []
+    assert validate(tasks, cfg, replace(result, makespan_us=now - ulp(now)))[0] == []
+
+    # One microsecond is well inside the former relative isclose tolerance here.
+    tampered = replace(result, makespan_us=now - 1)
+    errors, _ = validate(tasks, cfg, tampered)
+    assert len(errors) == 1 and 'makespan metric mismatch' in errors[0]
+    bounds = LowerBound(now, now, now, now, 'compute')
+    assert bound_metrics(bounds, tampered.makespan_us)['bound_status'] == 'violated'
+    assert not ScheduleSearch(tampered).reached_bound('long', now)
 
 
 def test_planner_does_not_stop_on_a_violated_bound(monkeypatch):
