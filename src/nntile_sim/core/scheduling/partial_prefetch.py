@@ -17,9 +17,10 @@ class PrefetchCandidate:
     limit: int
     operations: tuple[Event, ...]
     reservations: Mapping[str, int]
+    description: dict | None = None
 
 
-def prefetch_candidates(tasks, cfg, original):
+def prefetch_candidates(tasks, cfg, original, *, describe=False):
     """Yield the historical prefetch edits in increasing prefix size."""
     jobs = {task.job_id: task for task in tasks}
     sizes = {a.handle: a.size_bytes for t in tasks for a in t.accesses}
@@ -89,7 +90,14 @@ def prefetch_candidates(tasks, cfg, original):
         advance = []
         insert = defaultdict(list)
         omit = set()
+        moves = []
         for i, (reload, modified, negative_next, victim) in loads[:limit]:
+            if describe:
+                next_op = ops[-negative_next]
+                moves.append(dict(load=ops[i].handle, load_index=i, drop=victim,
+                                  writeback=bool(reload and modified), reload=bool(reload),
+                                  next_operation_index=-negative_next, next_action=next_op.action,
+                                  next_job_id=next_op.job_id))
             # Drop-only victims never need their contents again in this residency.
             if reload and modified:
                 advance.append(Event('D2H', 'UNLOAD', victim, None, 0, payload[victim] / cfg.d2h_bytes_per_us, 0))
@@ -105,7 +113,10 @@ def prefetch_candidates(tasks, cfg, original):
             stream.extend(insert[i])
             if i not in omit:
                 stream.append(event)
-        yield PrefetchCandidate(limit, tuple(stream), reservations)
+        description = (dict(limit=limit, anchor_job_id=prior.job_id, target_job_id=target.job_id,
+                            anchor_index=anchor, target_index=deadline, gap_us=target.start_us-prior.end_us, moves=moves)
+                       if describe else None)
+        yield PrefetchCandidate(limit, tuple(stream), reservations, description)
 
 
 def apply_prefetch_candidate(tasks, cfg, candidate):
@@ -120,7 +131,7 @@ def apply_prefetch_candidate(tasks, cfg, candidate):
     return pack(tasks, cfg, candidate.operations)
 
 
-def improve_prefetch(tasks, cfg, original, *, observe=None, admissible=None, on_invalid=None):
+def improve_prefetch(tasks, cfg, original, *, observe=None, admissible=None, on_invalid=None, on_selected=None):
     """Choose the fastest valid one-pass partial-prefetch result."""
     search = ScheduleSearch(original, observe=observe)
 
@@ -133,11 +144,13 @@ def improve_prefetch(tasks, cfg, original, *, observe=None, admissible=None, on_
             return False
         return admissible(candidate) if admissible is not None else True
 
-    for edit in prefetch_candidates(tasks, cfg, original):
+    for edit in prefetch_candidates(tasks, cfg, original, describe=on_selected is not None):
         candidate = apply_prefetch_candidate(tasks, cfg, edit)
         if candidate is None:
             search.report('rejected', 'partial-prefetch', edit.limit, 'capacity')
             continue
-        search.consider('partial-prefetch', edit.limit, candidate, minimum_gain_us=1e-6,
-                        admissible=valid)
+        accepted = search.consider('partial-prefetch', edit.limit, candidate, minimum_gain_us=1e-6,
+                                   admissible=valid)
+        if accepted and on_selected is not None:
+            on_selected(edit.description)
     return search.best

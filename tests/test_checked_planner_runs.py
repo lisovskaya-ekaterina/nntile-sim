@@ -8,8 +8,8 @@ from nntile_sim.core.global_planner import schedule
 from nntile_sim.model import Access, Task
 
 
-def corrupt_duration(tasks, cfg):
-    result = schedule(tasks, cfg)
+def corrupt_duration(tasks, cfg, **options):
+    result = schedule(tasks, cfg, **options)
     events = [replace(e, end_us=e.end_us - 1) if e.lane == 'Compute' else e
               for e in result.events]
     return replace(result, events=events)

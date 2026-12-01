@@ -17,6 +17,7 @@ from nntile_sim.parser import parse_tasks
 from nntile_sim.core.engine import VICTIM_POLICIES, Config
 from nntile_sim.core.validation import require_valid
 from nntile_sim.core.scheduling.bounds import lower_bound_us
+from nntile_sim.core.scheduling.planner_diagnostics import PlannerDiagnostics, journal_sha256
 from nntile_sim.core.scheduling.schedule_passes import RESIDENCY_PASSES
 from nntile_sim.core.scheduling.planned_schedule import H2D_PLAN_ORDERS, PLAN_VICTIM_POLICIES, LogicalPlanOptions
 from nntile_sim.core.scheduling.strategies import RESIDENCY_END_MODES, STRATEGIES_BY_POLICY, Strategies
@@ -99,6 +100,41 @@ def requested_configurations(payload):
     return [None if policy == 'global-planner' else STRATEGIES_BY_POLICY[policy] for policy in policies]
 
 
+def verify_constructor_replay(tasks, config, result, report):
+    replay = report['replay']
+    if replay['missing']:
+        return
+    try:
+        [strategy] = requested_configurations(replay['request'])
+        candidate = strategy.run(tasks, config)
+        require_valid(tasks, config, candidate)
+    except (ValueError, RuntimeError, AssertionError, KeyError, IndexError) as exc:
+        replay.update(status='error', reason=str(exc))
+        return
+    candidate_hash = journal_sha256(candidate.events)
+    replay.update(constructor_makespan_us=candidate.makespan_us,
+                  constructor_journal_sha256=candidate_hash)
+    if candidate.makespan_us == result.makespan_us and candidate_hash == replay['journal_sha256']:
+        replay['status'] = 'verified'
+        return
+    replay['status'] = 'mismatch'
+    if len(report['passes']) != len(candidate.pass_log):
+        replay['reason'] = 'Конструктор выполнил другое число проходов.'
+        return
+    for expected, actual in zip(report['passes'], candidate.pass_log):
+        if not actual['accepted'] or expected['after_us'] != actual['after_us']:
+            replay['reason'] = (f"Проход {expected['name']} не воспроизвёл исторический результат "
+                                f"({actual['reason']}). {actual['detail'] or ''}").strip()
+            if expected['name'] == 'improve-prefetch':
+                replay['missing'].append('В конструкторе нельзя задать конкретную правку Improve Prefetch.')
+            return
+    for index, (expected, actual) in enumerate(zip(result.events, candidate.events), 1):
+        if expected != actual:
+            replay['reason'] = f'Расходится событие №{index} полного журнала.'
+            return
+    replay['reason'] = 'Журналы имеют разную длину или отличаются итоговым makespan.'
+
+
 def run(payload):
     trace = payload.get('trace')
     allowed = {p.name: p for p in (ROOT / 'examples').glob('*.rec')}
@@ -132,14 +168,20 @@ def run(payload):
                      chunk_size_bytes=chunk_bytes,
                      ready_prefetch=reactive and strategies.h2d == "prefetch")
         try:
+            diagnostics = PlannerDiagnostics() if global_planner else None
             started = perf_counter()
-            result = global_schedule(tasks, cfg) if global_planner else strategies.run(tasks, cfg)
+            result = (global_schedule(tasks, cfg, diagnostics=diagnostics) if global_planner
+                      else strategies.run(tasks, cfg))
             planner_time_s = perf_counter() - started
             h2d_count = sum(event.lane == 'H2D' for event in result.events)
             d2h_count = sum(event.lane == 'D2H' for event in result.events)
             require_valid(tasks, cfg, result)
             if result.completed_jobs != len(tasks) or result.peak_bytes > cfg.capacity_bytes:
                 raise ValueError('Недопустимое или неполное расписание')
+            report = diagnostics.report(trace, cfg, result) if diagnostics is not None else None
+            if report is not None:
+                report['replay']['request'].update(h2d_gbps=h2d, d2h_gbps=d2h)
+                verify_constructor_replay(tasks, cfg, result, report)
             events = [{'lane': e.lane, 'action': e.action, 'handle': e.handle,
                        'job_id': e.job_id, 'start_us': e.start_us,
                        'end_us': e.end_us, 'used_bytes_after': e.used_bytes_after}
@@ -156,6 +198,7 @@ def run(payload):
                             'prefetch_stats': result.prefetch_stats,
                             'planner_time_s': planner_time_s, 'sorting_passes': result.sorting_passes,
                             'pass_log': result.pass_log,
+                            **({'planner_diagnostics': report} if report is not None else {}),
                             'h2d_count': h2d_count, 'd2h_count': d2h_count,
                             **({} if global_planner else {
                                 'voluntary_residency_ends': None if residency_changed else result.voluntary_residency_ends,

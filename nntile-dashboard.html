@@ -27,6 +27,10 @@ summary{cursor:pointer;font-weight:650}details[open]>summary{margin-bottom:16px}
 #viewPolicy{max-inline-size:min(100%,24rem)}
 .result-configuration{margin-top:8px;font-size:13px}
 .result-configuration dl{margin:0}
+.planner-diagnostics pre{margin:8px 0;max-height:18rem;overflow:auto;background:#eef5f1;padding:8px;border-radius:6px}
+.planner-diagnostics p{overflow-wrap:anywhere}
+.planner-diagnostics .sim-actions button{margin-bottom:4px}
+.planner-diagnostics textarea{font:inherit;width:100%;margin-top:8px}
 .result-configuration dt{font-weight:650}
 .result-configuration dd{margin:0 0 6px}
 .sim-card .sim-actions{margin-top:auto}
@@ -184,6 +188,78 @@ function configurationDetails(result, shared, open) {
     ${rows.map(([label, value]) => `<dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd>`).join('')}
   </dl></details>`;
 }
+
+const plannerStages = {
+  initial:'Исходный план', 'initial-writeback':'Начальный перенос D2H',
+  backward:'Обратный проход', cleanup:'Очистка Prefetch', residency:'Завершение резидентности',
+  'early-writes':'Ранние записи D2H', 'large-first':'Приоритет крупных чанков',
+  split:'Split After', mrs:'MRS', 'prioritize-consumers':'Приоритет ближайших потребителей',
+  'partial-prefetch':'Локальное перепланирование Prefetch',
+};
+
+function plannerDiagnosticsDetails(result, open) {
+  const report = result.planner_diagnostics;
+  if (!report) return '';
+  const {source, passes, found_at, stop, replay} = report;
+  const stage = name => plannerStages[name] || name;
+  const seconds = us => num(us / 1e6, 9) + ' с';
+  const json = value => escapeHTML(JSON.stringify(value, null, 2));
+  const stopReason = stop.reason === 'lower-bound'
+    ? 'Достигнута нижняя граница с допуском'
+    : 'Очередной локальный проход не дал улучшения выше порога';
+  const replayStatus = {
+    verified:'Совпали makespan и SHA-256 полного журнала',
+    unsupported:'Для точного повтора не хватает настроек конструктора',
+    mismatch:'Расписание конструктора отличается',
+    error:'Конструктор не смог построить валидный повтор',
+  }[replay.status] || replay.status;
+  const split = source.residency_options.split_after;
+  const steps = passes.map(step => `<li><b>${escapeHTML(passLabels[step.name] || step.name)}</b>
+    <div>${seconds(step.before_us)} → ${seconds(step.after_us)}</div>
+    <details><summary>${step.name === 'improve-prefetch' ? 'Параметры и применённая правка' : 'Параметры прохода'}</summary>
+      <pre>${json({parameters:step.parameters, acceptance:step.acceptance})}</pre>
+    </details>
+  </li>`).join('');
+  return `<details class="result-configuration planner-diagnostics" data-result-id="planner-${result.id}"${open ? ' open' : ''}>
+    <summary>Как построено итоговое расписание</summary>
+    <p>Исходная ветка · ${escapeHTML(stage(source.stage))} · ${seconds(source.makespan_us)}</p>
+    <p>Итог найден · ${escapeHTML(stage(found_at.stage))}</p>
+    <p>Остановка · ${stopReason}. Нижняя граница · ${seconds(stop.lower_bound_us)}.</p>
+    ${split ? `<p>Split After · задача ${escapeHTML(split[0])}, handle ${escapeHTML(split[1])}</p>` : ''}
+    <details><summary>Параметры исходной ветки</summary><pre>${json(source)}</pre></details>
+    ${steps ? `<ol>${steps}</ol>` : '<p>Итог получен из исходного плана без преобразований.</p>'}
+    <p><b>Воспроизведение</b> · ${escapeHTML(replayStatus)}</p>
+    ${replay.reason ? `<p>${escapeHTML(replay.reason)}</p>` : ''}
+    ${replay.missing.length ? `<ul>${replay.missing.map(item => `<li>${escapeHTML(item)}</li>`).join('')}</ul>` : ''}
+    <details><summary>Запрос конструктора и SHA-256</summary>
+      <pre>${json(replay.request)}</pre>
+      <p>Global Planner · ${seconds(replay.makespan_us)} · ${escapeHTML(replay.journal_sha256)}</p>
+      ${replay.constructor_journal_sha256 ? `<p>Конструктор · ${seconds(replay.constructor_makespan_us)} · ${escapeHTML(replay.constructor_journal_sha256)}</p>` : ''}
+    </details>
+    <div class="sim-actions">
+      <button type="button" data-copy-diagnostics>Скопировать полный JSON</button>
+    </div>
+    <textarea readonly rows="6" aria-label="Полная диагностика в JSON" hidden>${json(report)}</textarea>
+    <small data-copy-status role="status"></small>
+  </details>`;
+}
+
+$('cards').addEventListener('click', async event => {
+  const button = event.target.closest('[data-copy-diagnostics]');
+  if (!button) return;
+  const details = button.closest('.planner-diagnostics');
+  const field = details.querySelector('textarea');
+  const status = details.querySelector('[data-copy-status]');
+  try {
+    await navigator.clipboard.writeText(field.value);
+    status.textContent = 'JSON скопирован';
+  } catch {
+    field.hidden = false;
+    field.focus();
+    field.select();
+    status.textContent = 'JSON выделен для копирования';
+  }
+});
 
 function visibleFields(configuration) {
   return Object.keys(fields).filter(key =>
@@ -580,7 +656,8 @@ function renderResultSummaries(preserveView = false) {
       : `<div class="error">${escapeHTML(result.error)}</div>`;
     const executorLabel = fields.executor.values[result.executor];
     return `<div class="card"><small>${escapeHTML(simulationName(result))}</small>
-      ${executorLabel ? `<div class="muted executor">Исполнитель · ${executorLabel}</div>` : ''}${values}${configurationDetails(result, dataset.shared, expanded.has(String(result.id)))}</div>`;
+      ${executorLabel ? `<div class="muted executor">Исполнитель · ${executorLabel}</div>` : ''}${values} ${configurationDetails(result, dataset.shared, expanded.has(String(result.id)))}
+      ${plannerDiagnosticsDetails(result, expanded.has(`planner-${result.id}`))}</div>`;
   }).join('');
   renderPassResults(good);
   renderChannels(good);
