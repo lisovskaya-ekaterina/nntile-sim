@@ -155,6 +155,10 @@ const logicalDefaults = {
   admission_order:'original', backward_input_order:'original',
   reverse_loads:'off', prefetch_next:'off', skip_overwritten:'auto',
 };
+const replayInputIds = {
+  trace:'trace', capacity_mib:'capacity', h2d_gbps:'h2d', d2h_gbps:'d2h',
+  chunk_mib:'chunk', compute_order:'order',
+};
 const booleanPlanFields = ['reverse_loads', 'prefetch_next'];
 const simulations = [];
 let nextSimulationId = 1;
@@ -238,13 +242,29 @@ function plannerDiagnosticsDetails(result, open) {
     </details>
     <div class="sim-actions">
       <button type="button" data-copy-diagnostics>Скопировать полный JSON</button>
+      <button type="button" data-create-replay="${result.id}">Создать симуляцию из победившей конфигурации</button>
     </div>
+    <p class="muted">Кнопка восстановит общие параметры этого прогона.</p>
+    <small data-replay-status role="status"></small>
     <textarea readonly rows="6" aria-label="Полная диагностика в JSON" hidden>${json(report)}</textarea>
     <small data-copy-status role="status"></small>
   </details>`;
 }
 
 $('cards').addEventListener('click', async event => {
+  const create = event.target.closest('[data-create-replay]');
+  if (create) {
+    const result = dataset?.results.find(item => String(item.id) === create.dataset.createReplay);
+    const status = create.closest('.planner-diagnostics').querySelector('[data-replay-status]');
+    try {
+      if ($('simulationConfig').disabled) throw Error('Дождись окончания текущего расчёта.');
+      createReplaySimulation(result?.planner_diagnostics?.replay);
+      status.textContent = 'Карточка создана. Запусти симуляции, когда будешь готова.';
+    } catch (error) {
+      status.textContent = error.message;
+    }
+    return;
+  }
   const button = event.target.closest('[data-copy-diagnostics]');
   if (!button) return;
   const details = button.closest('.planner-diagnostics');
@@ -448,10 +468,45 @@ $('simulations').addEventListener('click', event => {
   }
 });
 
-function addSimulation(kind) {
+function createReplaySimulation(replay) {
+  const request = replay?.request;
+  const missing = replay?.missing || [];
+  if (missing.length || replay?.status === 'unsupported') {
+    throw Error('Точное воспроизведение невозможно. ' + (missing.join(' ') || replay.reason || 'Есть неподдерживаемые настройки.'));
+  }
+  if (request?.configurations?.length !== 1 || request.configurations[0]?.kind !== 'strategies') {
+    throw Error('Точное воспроизведение невозможно. В диагностике отсутствует конфигурация конструктора.');
+  }
+
+  const {kind, passes = [], ...settings} = request.configurations[0];
+  if (!Array.isArray(passes) || passes.some(name => !Object.hasOwn(passLabels, name))) {
+    throw Error('Точное воспроизведение невозможно. Последовательность содержит неподдерживаемое преобразование.');
+  }
+  for (const [key, value] of Object.entries(settings)) {
+    const field = fields[key] || planFields[key];
+    if (!field || !Object.hasOwn(field.values, value === true ? 'on' : value === false ? 'off' : value)) {
+      throw Error(`Точное воспроизведение невозможно. Конструктор не поддерживает параметр ${key}.`);
+    }
+  }
+  for (const key of booleanPlanFields) {
+    if (typeof settings[key] === 'boolean') settings[key] = settings[key] ? 'on' : 'off';
+  }
+
+  const inputs = Object.entries(replayInputIds).map(([key, id]) => [$(id), request[key]]);
+  for (const [input, value] of inputs) {
+    const valid = input.options
+      ? Array.from(input.options).some(option => option.value === value)
+      : Number.isFinite(value) && value > 0;
+    if (!valid) throw Error('Точное воспроизведение невозможно. Трасса или общие параметры прогона недоступны.');
+  }
+  for (const [input, value] of inputs) input.value = String(value);
+  addSimulation(kind, {...settings, passes:[...passes]});
+}
+
+function addSimulation(kind, settings = {}) {
   const id = nextSimulationId++;
   const configuration = kind === 'strategies'
-    ? {kind, executor:'auto', h2d_plan_order:'consumer', residency_end:'off', passes:[], ...logicalDefaults} : {kind};
+    ? {kind, executor:'auto', h2d_plan_order:'consumer', residency_end:'off', passes:[], ...logicalDefaults, ...settings} : {kind};
   simulations.push({id, configuration});
   renderSimulations();
   $('simulations').querySelector(`[data-id="${id}"] select, [data-id="${id}"] button`).focus();
