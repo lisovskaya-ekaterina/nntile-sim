@@ -84,6 +84,31 @@ def test_sorting_is_only_available_in_the_lrp_branch(victim, h2d):
         server.requested_configurations({'configurations': [item]})
 
 
+def test_dashboard_uses_one_bound_for_all_executors(monkeypatch):
+    tasks = make_tasks([[('a', 'R')], [('b', 'W')]], {'a': 3, 'b': 5})
+    evaluated = []
+    lower_bound_details = server.lower_bound_details
+
+    def track_bound(tasks, config):
+        bounds = lower_bound_details(tasks, config)
+        evaluated.append(bounds)
+        return bounds
+
+    monkeypatch.setattr(server, 'lower_bound_details', track_bound)
+    results = run_logical_plan(monkeypatch, tasks, [
+        configuration('demand'),
+        configuration('prefetch', 'belady'),
+        configuration('planned', 'expected-release'),
+        configuration('planned', d2h='plan', executor='pack'),
+        {'kind': 'global-planner'},
+    ], capacity=12)
+    [bounds] = evaluated
+    assert {row['executor'] for row in results} == {'reactive', 'fifo', 'pack'}
+    for row in results:
+        assert row['lower_bound_us'] == bounds.lower_bound_us
+        assert row['compute_bound_us'] == bounds.compute_bound_us
+
+
 def run_logical_plan(monkeypatch, tasks, configurations, capacity, chunk=4):
     monkeypatch.setattr(server, 'parse_tasks', lambda _: tasks)
     request = dict(trace='tasks_mbs1.rec', capacity_mib=capacity / server.MIB,

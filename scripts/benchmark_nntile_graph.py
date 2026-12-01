@@ -13,6 +13,7 @@ import argparse
 import csv
 import math
 import sys
+from dataclasses import asdict, replace
 from pathlib import Path
 from time import perf_counter
 
@@ -25,7 +26,7 @@ from nntile_sim.core.reloads import STAT_FIELDS as RELOAD_FIELDS, reload_activit
 from nntile_sim.parser import parse_tasks
 from nntile_sim.core.engine import REACTIVE_POLICIES, Config, SimulationError
 from nntile_sim.core.validation import require_valid
-from nntile_sim.core.scheduling.bounds import lower_bound_us
+from nntile_sim.core.scheduling.bounds import bound_metrics, lower_bound_details
 from nntile_sim.core.scheduling.lrp import LRP_POLICIES
 from nntile_sim.core.scheduling.strategies import STRATEGIES_BY_POLICY
 from nntile_sim.core.global_planner import schedule as global_schedule
@@ -45,7 +46,9 @@ FIELDS = (
     'makespan_us', 'speedup_vs_lru', 'compute_idle_us', 'compute_utilization_pct',
     'h2d_busy_us', 'h2d_utilization_pct', 'd2h_busy_us', 'd2h_utilization_pct',
     'h2d_bytes', 'd2h_bytes', 'peak_bytes', 'completed_jobs', 'error', 'h2d_gbps', 'd2h_gbps', 'compute_order',
-    'validation', 'lower_bound_us', *(f'state_{name}_us' for name in STATES),
+    'validation', 'lower_bound_us', 'compute_bound_us', 'phase_bound_us', 'window_bound_us', 'active_bound',
+    'bound_gap_us', 'bound_status', 'optimality_gap_pct', 'unavoidable_idle_lb_us', 'idle_gap_pct',
+    *(f'state_{name}_us' for name in STATES),
     *(f'overlap_{name}_us' for name in OVERLAPS), *MEMORY_FIELDS, *STAT_FIELDS,
     'h2d_delta_vs_off_bytes', 'd2h_delta_vs_off_bytes',
     'missing_submit_time', 'victim', 'h2d', 'd2h', 'residency_end', 'deficit_evictions', 'voluntary_residency_ends', *RELOAD_FIELDS, 'lrp_h2d', 'h2d_plan_order', 'sorting', 'sorting_passes', 'planner_time_s', 'h2d_count', 'd2h_count',
@@ -79,6 +82,8 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
         capacity_bytes = round(capacity_mib * MIB)
         lru_makespan = None
         off_traffic = {}
+        instance = None
+        bounds = None
         for policy in policies:
             global_planner = policy == 'global-planner'
             strategy = None if global_planner else STRATEGIES_BY_POLICY[policy]
@@ -101,15 +106,11 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
                 rows.append(row)
                 continue
             try:
-                cfg = Config(
-                    capacity_bytes=capacity_bytes,
-                    h2d_bytes_per_us=h2d_gbps * 1000.0,
-                    d2h_bytes_per_us=d2h_gbps * 1000.0,
-                    compute_order=compute_order,
-                    memory_policy=f'{strategy.victim}-demand' if reactive else 'lru-demand',
-                    chunk_size_bytes=chunk_bytes,
-                    ready_prefetch=reactive and strategy.h2d == 'prefetch',
-                )
+                if instance is None:
+                    instance = Config(capacity_bytes, h2d_gbps * 1000.0, d2h_gbps * 1000.0,
+                                      compute_order=compute_order, chunk_size_bytes=chunk_bytes)
+                cfg = replace(instance, memory_policy=f'{strategy.victim}-demand',
+                              ready_prefetch=strategy.h2d == 'prefetch') if reactive else instance
                 started = perf_counter()
                 result = (global_schedule(tasks, cfg) if global_planner
                           else strategy.run(tasks, cfg, on_eviction=on_lrp_eviction))
@@ -119,8 +120,6 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
                 row['validation'] = 'failed'
                 require_valid(tasks, cfg, result)
                 row['validation'] = 'passed'
-                if not reactive:
-                    row['lower_bound_us'] = lower_bound_us(tasks, cfg)
                 if result.completed_jobs != len(tasks):
                     raise SimulationError('Incomplete task execution')
                 if result.peak_bytes > capacity_bytes:
@@ -131,7 +130,10 @@ def benchmark(tasks, trace_name, capacities_mib, h2d_gbps, d2h_gbps,
                 busy = activity['busy_us']
                 if busy['Compute'] > result.makespan_us + 1e-5:
                     raise SimulationError('Compute busy time exceeds makespan')
+                if bounds is None:
+                    bounds = lower_bound_details(tasks, instance)
                 row.update(
+                    **asdict(bounds), **bound_metrics(bounds, result.makespan_us),
                     **{f'state_{name}_us': time for name, time in activity['state_us'].items()},
                     **{f'overlap_{name}_us': time for name, time in activity['overlap_us'].items()},
                     **{f'{kind}_{metric}': value

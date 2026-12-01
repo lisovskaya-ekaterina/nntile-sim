@@ -1,7 +1,27 @@
 """Lower bounds and immediate blockers at Compute starts."""
 from collections import defaultdict
+from dataclasses import dataclass
+from math import ulp
 
 from ..engine import order_tasks
+
+
+BOUND_TOLERANCE_US = 1e-6
+
+
+def bound_tolerance_us(makespan_us, bound_us, minimum_us=BOUND_TOLERANCE_US):
+    return max(minimum_us, 4 * max(ulp(makespan_us), ulp(bound_us)))
+
+
+def bound_status(makespan_us, bound_us, *, tolerance_us=BOUND_TOLERANCE_US):
+    """Classify a signed gap with the historical tolerance and a rounding floor."""
+    gap = makespan_us - bound_us
+    tolerance = bound_tolerance_us(makespan_us, bound_us, tolerance_us)
+    if gap < -tolerance:
+        return 'violated'
+    if gap > tolerance:
+        return 'not-reached'
+    return 'reached'
 
 
 def window_bound(ordered, cfg, reserved):
@@ -45,7 +65,17 @@ def window_bound(ordered, cfg, reserved):
     return sum(t.duration_us for t in ordered) + max(idle)
 
 
-def lower_bound_us(tasks, config):
+@dataclass(frozen=True)
+class LowerBound:
+    compute_bound_us: float
+    phase_bound_us: float
+    window_bound_us: float
+    lower_bound_us: float
+    active_bound: str
+
+
+def lower_bound_details(tasks, config):
+    """Return all components of the existing fixed-Compute-order lower bound."""
     ordered = order_tasks(tasks, config.compute_order, config.custom_order)
     # Track the last reader of each written version. For RW, the read
     # consumes the old version and the write publishes a new one at completion.
@@ -102,7 +132,34 @@ def lower_bound_us(tasks, config):
         for access in task.accesses:
             if access.writes_value:
                 writes[access.handle] = (i, finish, access.size_bytes)
-    return max(finish, window_bound(ordered, config, reserved))
+    compute = sum(t.duration_us for t in ordered)
+    window = window_bound(ordered, config, reserved)
+    bound = max(finish, window)
+    active = 'compute' if compute == bound else 'phase' if finish == bound else 'window'
+    return LowerBound(compute, finish, window, bound, active)
+
+
+def lower_bound_us(tasks, config):
+    return lower_bound_details(tasks, config).lower_bound_us
+
+
+def bound_metrics(bounds, makespan_us):
+    """Measure distance to the bound for a validated, fixed-order schedule."""
+    bound = bounds.lower_bound_us
+    gap = makespan_us - bound
+    status = bound_status(makespan_us, bound)
+    if status == 'violated':
+        return dict(bound_gap_us=gap, bound_status=status, optimality_gap_pct=None,
+                    unavoidable_idle_lb_us=None, idle_gap_pct=None)
+
+    idle = makespan_us - bounds.compute_bound_us
+    # A negative gap that fits the tolerance is rounding noise in derived
+    # ratios. Keep the original signed difference in bound_gap_us.
+    remainder = max(0.0, gap)
+    return dict(bound_gap_us=gap, bound_status=status,
+                optimality_gap_pct=100 * (remainder / bound) if bound > 0 else None,
+                unavoidable_idle_lb_us=bound - bounds.compute_bound_us,
+                idle_gap_pct=100 * (remainder / idle) if idle > 0 else None)
 
 
 def compute_gaps(tasks, result):

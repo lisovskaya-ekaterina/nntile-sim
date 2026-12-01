@@ -208,7 +208,7 @@ function plannerDiagnosticsDetails(result, open) {
   const stage = name => plannerStages[name] || name;
   const seconds = us => num(us / 1e6, 9) + ' с';
   const json = value => escapeHTML(JSON.stringify(value, null, 2));
-  const stopReason = stop.reason === 'lower-bound'
+  const stopReason = stop.reason === 'lower-bound' && stop.bound_status !== 'violated'
     ? 'Достигнута нижняя граница с допуском'
     : 'Очередной локальный проход не дал улучшения выше порога';
   const replayStatus = {
@@ -696,6 +696,34 @@ function renderChannels(results) {
   $('pauseRows').innerHTML = pauses.join('');
 }
 
+function lowerBoundDetails(result, open) {
+  if (result.lower_bound_us == null || !result.bound_status) return '';
+  const seconds = us => num(us / 1e6, 9) + ' с';
+  const percent = value => value == null ? 'N/A' : num(value, 3) + '%';
+  const status = {
+    reached:'достигнута с допуском', 'not-reached':'не достигнута', violated:'нарушена',
+  }[result.bound_status];
+  const components = [
+    ['compute', 'Compute', result.compute_bound_us],
+    ['phase', 'Фазы', result.phase_bound_us],
+    ['window', 'Окна', result.window_bound_us],
+  ].map(([key, title, time]) => {
+    const text = `${title} · ${seconds(time)}`;
+    return key === result.active_bound ? `<b>${text}</b>` : text;
+  }).join(' / ');
+  const gap = result.bound_gap_us;
+  const violated = result.bound_status === 'violated';
+  return `<details class="result-configuration" data-result-id="bound-${result.id}"${open ? ' open' : ''}>
+    <summary class="${violated ? 'error' : ''}">Нижняя граница · ${seconds(result.lower_bound_us)} · ${status}</summary>
+    <small>${components}</small><br>
+    <small>Разрыв · ${gap > 0 ? '+' : ''}${seconds(gap)} (${percent(result.optimality_gap_pct)})</small><br>
+    ${violated
+      ? '<small class="error">Makespan ниже оценки. Разложение простоя недоступно.</small>'
+      : `<small>Простой Compute · неизбежно не менее ${seconds(result.unavoidable_idle_lb_us)} · выигрыш до
+        ${seconds(gap < 0 ? 0 : gap)} (${percent(result.idle_gap_pct)} простоя)</small>`}
+  </details>`;
+}
+
 function renderResultSummaries(preserveView = false) {
   const previous = preserveView ? $('viewPolicy').value : '';
   const expanded = new Set(preserveView
@@ -711,7 +739,9 @@ function renderResultSummaries(preserveView = false) {
       : `<div class="error">${escapeHTML(result.error)}</div>`;
     const executorLabel = fields.executor.values[result.executor];
     return `<div class="card"><small>${escapeHTML(simulationName(result))}</small>
-      ${executorLabel ? `<div class="muted executor">Исполнитель · ${executorLabel}</div>` : ''}${values} ${configurationDetails(result, dataset.shared, expanded.has(String(result.id)))}
+      ${executorLabel ? `<div class="muted executor">Исполнитель · ${executorLabel}</div>` : ''}${values}
+      ${result.status === 'ok' ? lowerBoundDetails(result, expanded.has(`bound-${result.id}`)) : ''}
+      ${configurationDetails(result, dataset.shared, expanded.has(String(result.id)))}
       ${plannerDiagnosticsDetails(result, expanded.has(`planner-${result.id}`))}</div>`;
   }).join('');
   renderPassResults(good);

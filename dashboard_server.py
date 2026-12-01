@@ -5,6 +5,7 @@ import json
 import math
 import sys
 import threading
+from dataclasses import asdict, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import perf_counter
@@ -16,7 +17,7 @@ from nntile_sim.core.memory import memory_profile
 from nntile_sim.parser import parse_tasks
 from nntile_sim.core.engine import VICTIM_POLICIES, Config
 from nntile_sim.core.validation import require_valid
-from nntile_sim.core.scheduling.bounds import lower_bound_us
+from nntile_sim.core.scheduling.bounds import bound_metrics, lower_bound_details
 from nntile_sim.core.scheduling.planner_diagnostics import PlannerDiagnostics, journal_sha256
 from nntile_sim.core.scheduling.schedule_passes import RESIDENCY_PASSES
 from nntile_sim.core.scheduling.planned_schedule import H2D_PLAN_ORDERS, PLAN_VICTIM_POLICIES, LogicalPlanOptions
@@ -154,19 +155,19 @@ def run(payload):
     tasks = parse_tasks(allowed[trace])
     if not tasks:
         raise ValueError('В трассе нет задач')
+    # All cards use the same task instance. Only execution policy varies.
+    instance = Config(capacity_bytes=round(capacity * MIB),
+                      h2d_bytes_per_us=h2d * 1000.0, d2h_bytes_per_us=d2h * 1000.0,
+                      compute_order=order, chunk_size_bytes=chunk_bytes)
+    bounds = None
     results = []
     for strategies in configurations:
         global_planner = strategies is None
         reactive = not global_planner and strategies.reactive
         policy = 'global-planner' if global_planner else strategies.policy
         executor = 'pack' if global_planner else strategies.effective_executor
-        cfg = Config(capacity_bytes=round(capacity * MIB),
-                     h2d_bytes_per_us=h2d * 1000.0,
-                     d2h_bytes_per_us=d2h * 1000.0,
-                     compute_order=order,
-                     memory_policy=f'{strategies.victim}-demand' if reactive else 'lru-demand',
-                     chunk_size_bytes=chunk_bytes,
-                     ready_prefetch=reactive and strategies.h2d == "prefetch")
+        cfg = replace(instance, memory_policy=f'{strategies.victim}-demand',
+                      ready_prefetch=strategies.h2d == 'prefetch') if reactive else instance
         try:
             diagnostics = PlannerDiagnostics() if global_planner else None
             started = perf_counter()
@@ -187,6 +188,8 @@ def run(payload):
                        'end_us': e.end_us, 'used_bytes_after': e.used_bytes_after}
                       for e in result.events]
             activity = channel_activity(result.events, result.makespan_us)
+            if bounds is None:
+                bounds = lower_bound_details(tasks, instance)
             residency_changed = any(step['accepted'] and step['name'] in RESIDENCY_PASSES
                                     for step in result.pass_log)
             results.append({'policy': policy, 'executor': executor, 'status': 'ok', 'makespan_us': result.makespan_us,
@@ -194,7 +197,7 @@ def run(payload):
                             'd2h_bytes': result.d2h_bytes, 'completed_jobs': result.completed_jobs,
                             **activity, 'compute_idle_us': max(0.0, result.makespan_us - activity['busy_us']['Compute']),
                             'validation': 'passed',
-                            'lower_bound_us': lower_bound_us(tasks, cfg) if global_planner else None,
+                            **asdict(bounds), **bound_metrics(bounds, result.makespan_us),
                             'prefetch_stats': result.prefetch_stats,
                             'planner_time_s': planner_time_s, 'sorting_passes': result.sorting_passes,
                             'pass_log': result.pass_log,

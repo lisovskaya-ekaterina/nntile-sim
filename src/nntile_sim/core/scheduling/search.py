@@ -1,6 +1,8 @@
 """Generate parameter combinations and evaluate schedules independently."""
 from itertools import product
 
+from .bounds import BOUND_TOLERANCE_US, bound_status
+
 
 def strategy_combinations(**axes):
     """Yield options in the order of the supplied axes and their values."""
@@ -39,9 +41,9 @@ class ScheduleSearch:
             self.best = candidate
         return accepted
 
-    def reached_bound(self, stage, bound_us, *, tolerance_us=1e-6):
+    def reached_bound(self, stage, bound_us, *, tolerance_us=BOUND_TOLERANCE_US):
         """Check the bound only when the caller asks to stop or skip a stage."""
         makespan = self.best.makespan_us
-        reached = makespan <= bound_us + tolerance_us
+        reached = bound_status(makespan, bound_us, tolerance_us=tolerance_us) == 'reached'
         self.report('bound', stage, makespan, bound_us, reached)
         return reached

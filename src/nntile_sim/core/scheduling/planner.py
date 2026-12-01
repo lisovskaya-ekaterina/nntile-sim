@@ -1,5 +1,5 @@
 """Historical Global Planner profile composed from independent mechanisms."""
-from .bounds import lower_bound_us
+from .bounds import bound_status, bound_tolerance_us, lower_bound_us
 from .mrs import EXPECTED_RELEASE
 from .partial_prefetch import improve_prefetch
 from .prefetch_cleanup import remove_unused_prefetches
@@ -89,14 +89,13 @@ def schedule(tasks, config, *, observe=None, diagnostics=None):
         consider(search, diagnostics, lineage, 'backward', key, advance_writebacks(tasks, config, candidate),
                  name='advance-writebacks', before=candidate)
 
-    if not search.reached_bound('cleanup', lower_bound_us(tasks, config)):
+    if not search.reached_bound('cleanup', bound):
         candidate = remove_unused_prefetches(tasks, config, search.best)
         if candidate is not search.best:
             consider(search, diagnostics, diagnostics.winner if diagnostics is not None else None,
                      'cleanup', 'unused-loads', candidate, name='prefetch-cleanup',
                      before=search.best, accept_ties=True)
 
-    bound = lower_bound_us(tasks, config)
     for variant in strategy_combinations(demand_order=(True, False), spill_idle=(False, True)):
         if search.reached_bound('residency', bound):
             break
@@ -108,9 +107,8 @@ def schedule(tasks, config, *, observe=None, diagnostics=None):
         consider(search, diagnostics, lineage, 'residency', key, advance_writebacks(tasks, config, candidate),
                  name='advance-writebacks', before=candidate)
 
-    search_early_writes(tasks, config, search, lower_bound_us(tasks, config), diagnostics)
+    search_early_writes(tasks, config, search, bound, diagnostics)
 
-    bound = lower_bound_us(tasks, config)
     for variant in strategy_combinations(prefetch_next=(True, False), spill_idle=(True, False)):
         if search.reached_bound('mrs', bound):
             break
@@ -139,6 +137,8 @@ def schedule(tasks, config, *, observe=None, diagnostics=None):
             reason = 'no-local-improvement'
             break
     if diagnostics is not None:
+        makespan = search.best.makespan_us
         diagnostics.stop = dict(reason=reason, stage='partial-prefetch', lower_bound_us=bound,
-                                makespan_us=search.best.makespan_us, tolerance_us=1e-6)
+                                makespan_us=makespan, tolerance_us=bound_tolerance_us(makespan, bound),
+                                bound_gap_us=makespan - bound, bound_status=bound_status(makespan, bound))
     return search.best

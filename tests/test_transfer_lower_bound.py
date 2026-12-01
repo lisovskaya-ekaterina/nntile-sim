@@ -4,7 +4,7 @@ from unittest import TestCase
 from nntile_sim.core.engine import Config
 from nntile_sim.core.exact_small import exact_us
 from nntile_sim.core.global_planner import schedule
-from nntile_sim.core.scheduling.bounds import lower_bound_us
+from nntile_sim.core.scheduling.bounds import lower_bound_details, lower_bound_us
 from test_global_planner import make_tasks
 
 
@@ -43,5 +43,25 @@ class TransferLowerBoundTests(TestCase):
                          for h in rng.sample('ABC', rng.randint(1, 2))]
                         for _ in range(6)]
                 tasks = make_tasks(rows, sizes, [rng.randint(1, 4) for _ in rows])
-                self.assertLessEqual(lower_bound_us(tasks, cfg),
-                                     float(exact_us(tasks, cfg)) + 1e-6)
+                bounds = lower_bound_details(tasks, cfg)
+                optimum = float(exact_us(tasks, cfg))
+                for component in (bounds.compute_bound_us, bounds.phase_bound_us,
+                                  bounds.window_bound_us, bounds.lower_bound_us):
+                    self.assertLessEqual(component, optimum + 1e-6)
+                self.assertEqual(lower_bound_us(tasks, cfg), bounds.lower_bound_us)
+                self.assertEqual(bounds.lower_bound_us,
+                                 getattr(bounds, f'{bounds.active_bound}_bound_us'))
+
+    def test_components_can_be_active_individually(self):
+        cfg = Config(4, 1, 1, chunk_size_bytes=2, compute_order='trace')
+        sizes = dict.fromkeys('ABC', 2)
+        examples = (
+            ([[('A', 'W')]], 'compute', 1),
+            ([[('A', 'R')]], 'phase', 3),
+            ([[('A', 'W')], [('C', 'W')], [('B', 'RW')], [('A', 'R'), ('B', 'RW')]], 'window', 5),
+        )
+        for rows, active, expected in examples:
+            with self.subTest(active=active):
+                bounds = lower_bound_details(make_tasks(rows, sizes), cfg)
+                self.assertEqual(bounds.active_bound, active)
+                self.assertAlmostEqual(bounds.lower_bound_us, expected)
