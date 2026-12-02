@@ -1,0 +1,1 @@
+cases 262 states 16198 edges_checked 32028 inconsistent_cases 0

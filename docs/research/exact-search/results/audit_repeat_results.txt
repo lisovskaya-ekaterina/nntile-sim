@@ -1,0 +1,13 @@
+3.13.5 (main, Jul 15 2026, 20:25:40) [GCC 14.2.0] Linux-6.18.64-x86_64-with-glibc2.41
+read10 False False median_ms 69.905 range_ms 69.247 102.579 rss_base_peak_KiB (98060, 98460)
+read10 False True median_ms 146.343 range_ms 145.163 156.141 rss_base_peak_KiB (98828, 98828)
+read10 True False median_ms 1.54 range_ms 1.449 1.75 rss_base_peak_KiB (98828, 98828)
+read10 True True median_ms 1.811 range_ms 1.666 2.094 rss_base_peak_KiB (98828, 98828)
+dirty_tail False False median_ms 42.027 range_ms 40.843 43.592 rss_base_peak_KiB (98828, 98828)
+dirty_tail False True median_ms 61.086 range_ms 59.595 69.78 rss_base_peak_KiB (98828, 98828)
+dirty_tail True False median_ms 14.707 range_ms 13.219 16.162 rss_base_peak_KiB (98828, 98828)
+dirty_tail True True median_ms 13.265 range_ms 12.666 13.92 rss_base_peak_KiB (98828, 98828)
+mixed False False median_ms 0.671 range_ms 0.577 0.882 rss_base_peak_KiB (98828, 98828)
+mixed False True median_ms 0.528 range_ms 0.507 0.684 rss_base_peak_KiB (98828, 98828)
+mixed True False median_ms 0.484 range_ms 0.467 0.581 rss_base_peak_KiB (98828, 98828)
+mixed True True median_ms 0.425 range_ms 0.403 0.502 rss_base_peak_KiB (98956, 98956)

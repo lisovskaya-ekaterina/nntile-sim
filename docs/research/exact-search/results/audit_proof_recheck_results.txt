@@ -1,0 +1,7 @@
+3PARTITION [4, 5, 6, 4, 5, 6] threshold 65 witness [(0, 1, 2), (3, 4, 5)]
+VALIDATED_SCHEDULE (65, 45, 42)
+EXACT_LIMIT Exact search supports up to 10 chunks and 12 tasks
+3PARTITION [4, 4, 4, 6, 6, 6] threshold 65 witness None
+NO exact packing by exhaustive triple enumeration; reduction implies OPT > threshold
+EXACT_LIMIT Exact search supports up to 10 chunks and 12 tasks
+DUPLICATE_ACCESS 2 (['H2D without valid CPU data at 0: A:0'], 1)

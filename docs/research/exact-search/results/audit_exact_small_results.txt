@@ -1,0 +1,21 @@
+CASE overwrite_dead 4 4 23
+CASE dirty_live 6 6 22
+CASE triple_completion 4 4 240
+CASE zero_write_read 0 0 4
+CASE tail_fraction 13/2 13/2 330
+CASE wait 8 8 437
+RANDOM 160 0 0 bad_lb 0 maxref 9040
+MULTI 60 0 0
+TRIPLE_EXPLICIT 7 7 ([], 6)
+GROWTH 2 3 {'pushes': 9, 'max_queue': 2}
+GROWTH 3 4 {'pushes': 21, 'max_queue': 6}
+GROWTH 4 5 {'pushes': 49, 'max_queue': 12}
+GROWTH 5 6 {'pushes': 113, 'max_queue': 30}
+GROWTH 6 7 {'pushes': 257, 'max_queue': 60}
+GROWTH 7 8 {'pushes': 577, 'max_queue': 140}
+GROWTH 8 9 {'pushes': 1281, 'max_queue': 280}
+GROWTH 9 10 {'pushes': 2817, 'max_queue': 630}
+GROWTH 10 11 {'pushes': 6145, 'max_queue': 1260}
+ZERO_VALIDATOR 0 (['write output absent at 0: A:0'], 1)
+INCONSISTENT_SIZE 3
+NEGATIVE_DURATION 1

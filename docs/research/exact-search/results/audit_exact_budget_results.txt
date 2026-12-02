@@ -1,0 +1,7 @@
+BUDGET_CERTIFICATES 500 {'BUDGET': 361, 'OPTIMAL': 139} violations 0
+BUDGET_EXAMPLE opt 7
+1 ('BUDGET', Fraction(0, 1), Fraction(8, 1))
+5 ('BUDGET', Fraction(3, 1), Fraction(8, 1))
+10 ('BUDGET', Fraction(4, 1), Fraction(8, 1))
+20 ('OPTIMAL', Fraction(7, 1), Fraction(7, 1))
+50 ('OPTIMAL', Fraction(7, 1), Fraction(7, 1))

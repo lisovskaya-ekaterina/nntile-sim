@@ -1,0 +1,16 @@
+PARTITION [2, 2] 2 target 13 exact 13 grid 13 A* 13
+PARTITION [1, 3] 2 target 13 exact 14 grid 14 A* 14
+PARTITION [1, 2, 3] 3 target 17 exact 17 grid 17 A* 17
+PARTITION [2, 2, 2] 3 target 17 exact 18 grid 18 A* 18
+EAGER_MINIMAL 3 4 3
+EAGER_COUNTEREXAMPLE 1 [[('B', 'W')], [('B', 'R'), ('A', 'W')], [('C', 'R')], [('B', 'W'), ('A', 'W')], [('A', 'R')], [('A', 'W'), ('B', 'RW')]] {'A': 3, 'B': 2, 'C': 1} [2, 2, 1, 3, 1, 3] 3 1 1 12 13 grid 12
+ASTAR_RANDOM 500 mismatches 0 base_pushes 60566 astar_pushes 31208 improved/equal/worse 384 115 1
+ASTAR_GROWTH 2 3 {'pushes': 9, 'max_queue': 2}
+ASTAR_GROWTH 3 4 {'pushes': 21, 'max_queue': 6}
+ASTAR_GROWTH 4 5 {'pushes': 49, 'max_queue': 12}
+ASTAR_GROWTH 5 6 {'pushes': 113, 'max_queue': 30}
+ASTAR_GROWTH 6 7 {'pushes': 257, 'max_queue': 60}
+ASTAR_GROWTH 7 8 {'pushes': 577, 'max_queue': 140}
+ASTAR_GROWTH 8 9 {'pushes': 1281, 'max_queue': 280}
+ASTAR_GROWTH 9 10 {'pushes': 2817, 'max_queue': 630}
+ASTAR_GROWTH 10 11 {'pushes': 6145, 'max_queue': 1260}
